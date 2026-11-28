@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
 	DEFAULT_GEMINI_MODEL,
+	DEFAULT_MATH_AUTO_DELAY_MS,
 	DEFAULT_PEN_WIDTHS,
 	DEFAULT_SYNCED,
 	GEMINI_MODELS,
 	HIGHLIGHTER_COLORS,
 	HIGHLIGHTER_WIDTHS,
+	MATH_AUTO_DELAY_MAX,
+	MATH_AUTO_DELAY_MIN,
 	PEN_COLORS,
+	SETTINGS_VERSION,
 	defaultLocal,
 	erasable,
 	lassoSelects,
@@ -15,6 +19,7 @@ import {
 	sanitizeGeminiModel,
 	sanitizeHoldMs,
 	sanitizeLocal,
+	sanitizeMathAutoDelayMs,
 	needsLocalMigration,
 	resolveGeminiApiKey,
 	sanitizeSynced,
@@ -105,6 +110,57 @@ describe("sanitizeSynced", () => {
 	it("repairs invalid widths individually", () => {
 		const s = sanitizeSynced({ penWidths: { thin: -1, dashed: "abc", thick: 999 } });
 		expect(s.penWidths).toEqual({ thin: 1.6, dashed: 1.6, thick: 20 });
+	});
+
+	it("applies iOS doubleTapEraser default only on fresh installs or missing keys, preserving explicit user choices across migrations", () => {
+		// Fresh install
+		expect(sanitizeSynced(null, { isIosApp: true })).toMatchObject({ scribbleErase: true, doubleTapEraser: true, settingsVersion: SETTINGS_VERSION });
+		expect(sanitizeSynced(undefined, { isIosApp: true })).toMatchObject({ scribbleErase: true, doubleTapEraser: true, settingsVersion: SETTINGS_VERSION });
+		expect(sanitizeSynced(null, { isIosApp: false })).toMatchObject({ scribbleErase: true, doubleTapEraser: false, settingsVersion: SETTINGS_VERSION });
+
+		// Existing v2 / v3 settings with explicit false choices must survive schema upgrades
+		for (const version of [2, 3]) {
+			expect(
+				sanitizeSynced({ settingsVersion: version, scribbleErase: false, doubleTapEraser: false }, { isIosApp: true }),
+			).toMatchObject({ scribbleErase: false, doubleTapEraser: false, settingsVersion: SETTINGS_VERSION });
+			expect(
+				sanitizeSynced({ settingsVersion: version, scribbleErase: false, doubleTapEraser: false }, { isIosApp: false }),
+			).toMatchObject({ scribbleErase: false, doubleTapEraser: false, settingsVersion: SETTINGS_VERSION });
+		}
+
+		// Legacy v1 data.json still runs Stage E migration for doubleTapEraser/450ms while preserving explicit scribbleErase: false
+		expect(
+			sanitizeSynced({ doubleTapEraser: true, shapeHoldMs: 450, scribbleErase: false }, { isIosApp: true }),
+		).toMatchObject({ doubleTapEraser: false, shapeHoldMs: 500, scribbleErase: false, settingsVersion: SETTINGS_VERSION });
+	});
+});
+
+describe("sanitizeMathAutoDelayMs", () => {
+	it("returns fallback for blank, non-numeric, or non-finite inputs", () => {
+		for (const bad of ["", "   ", "abc", null, undefined, NaN, Infinity, -Infinity, false, true]) {
+			expect(sanitizeMathAutoDelayMs(bad)).toBe(DEFAULT_MATH_AUTO_DELAY_MS);
+			expect(Number.isNaN(sanitizeMathAutoDelayMs(bad, NaN))).toBe(true);
+		}
+	});
+
+	it("clamps to [MATH_AUTO_DELAY_MIN, MATH_AUTO_DELAY_MAX] and rounds fractional values", () => {
+		expect(sanitizeMathAutoDelayMs(-100)).toBe(MATH_AUTO_DELAY_MIN);
+		expect(sanitizeMathAutoDelayMs("-100")).toBe(MATH_AUTO_DELAY_MIN);
+		expect(sanitizeMathAutoDelayMs(0)).toBe(MATH_AUTO_DELAY_MIN);
+		expect(sanitizeMathAutoDelayMs("0")).toBe(MATH_AUTO_DELAY_MIN);
+		expect(sanitizeMathAutoDelayMs(1)).toBe(MATH_AUTO_DELAY_MIN);
+		expect(sanitizeMathAutoDelayMs("599")).toBe(MATH_AUTO_DELAY_MIN);
+
+		expect(sanitizeMathAutoDelayMs(3501)).toBe(MATH_AUTO_DELAY_MAX);
+		expect(sanitizeMathAutoDelayMs("9999")).toBe(MATH_AUTO_DELAY_MAX);
+
+		expect(sanitizeMathAutoDelayMs(1234.6)).toBe(1235);
+		expect(sanitizeMathAutoDelayMs("1234.6")).toBe(1235);
+
+		expect(sanitizeMathAutoDelayMs(600)).toBe(600);
+		expect(sanitizeMathAutoDelayMs(1200)).toBe(1200);
+		expect(sanitizeMathAutoDelayMs(3500)).toBe(3500);
+		expect(sanitizeMathAutoDelayMs(" 1800 ")).toBe(1800);
 	});
 });
 

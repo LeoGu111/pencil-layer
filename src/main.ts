@@ -33,12 +33,15 @@ import { AssistantLaunchOptions, GEMINI_MODELS, GEMINI_VIEW_TYPE, GEMINI_WEB_URL
 import { GeminiWebView } from "./geminiView";
 import {
 	ActiveTool,
+	DEFAULT_MATH_AUTO_DELAY_MS,
 	DEFAULT_PEN_WIDTHS,
 	PenWidths,
 	PencilSettings,
 	DEFAULT_HOLD_MS,
 	HOLD_MS_MAX,
 	HOLD_MS_MIN,
+	MATH_AUTO_DELAY_MAX,
+	MATH_AUTO_DELAY_MIN,
 	DEFAULT_INK_FOLDER,
 	DEFAULT_SCREENSHOT_FOLDER,
 	SETTINGS_VERSION,
@@ -49,6 +52,7 @@ import {
 	resolveGeminiApiKey,
 	sanitizeHoldMs,
 	sanitizeLocal,
+	sanitizeMathAutoDelayMs,
 	sanitizeSynced,
 	sanitizeWidth,
 	splitPatch,
@@ -66,7 +70,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 	store!: InkStore;
 	/** Public API for other plugins: `app.plugins.plugins["ink-pages"].api` (see api.ts). */
 	readonly api: InkPagesApi = createApi(this.app, () => this.store);
-	settings: PencilSettings = { ...sanitizeSynced(null), ...sanitizeLocal(null, Platform.isMobile) };
+	settings: PencilSettings = { ...sanitizeSynced(null, { isIosApp: Platform.isIosApp }), ...sanitizeLocal(null, Platform.isMobile) };
 	readonly showMouseToggle = !Platform.isMobile;
 	/** Lasso Copy/Cut clipboard: plugin-internal, shared by all notes, session only. */
 	clipboard: InkClip | null = null;
@@ -88,12 +92,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		const current: unknown = await this.loadData();
 		const raw: unknown = current ?? await this.loadPreviousSettings();
 		const rawLocal = this.loadLocal();
-		this.settings = { ...sanitizeSynced(raw), ...sanitizeLocal(rawLocal, Platform.isMobile) };
-		const prevVersion = raw && typeof raw === "object" ? (raw as { settingsVersion?: unknown }).settingsVersion : undefined;
-		if (raw == null || (typeof prevVersion === "number" ? prevVersion < SETTINGS_VERSION : true)) {
-			this.settings.scribbleErase = true;
-			if (Platform.isIosApp) this.settings.doubleTapEraser = true;
-		}
+		this.settings = { ...sanitizeSynced(raw, { isIosApp: Platform.isIosApp }), ...sanitizeLocal(rawLocal, Platform.isMobile) };
 		// [Stage F] pre-F device settings: the desktop toolbar (now the slim Select bar) is shown — persist once.
 		if (current == null || needsLocalMigration(rawLocal)) this.saveLocal();
 		// M1 kept per-device and size keys in data.json (synced to every device): drop them once.
@@ -165,13 +164,17 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 
 	/** data.json changed on disk (another device's settings arrived through sync). */
 	async onExternalSettingsChange(): Promise<void> {
-		const synced = sanitizeSynced(await this.loadData());
+		const synced = sanitizeSynced(await this.loadData(), { isIosApp: Platform.isIosApp });
 		const folder = normalizePath(synced.inkFolder);
-		if (folder !== this.store.rootFolder) {
+		const folderChanged = folder !== this.store.rootFolder;
+		if (folderChanged) {
 			await this.store.flushAll();
 			this.store.setRoot(folder);
 		}
 		this.settings = { ...this.settings, ...synced };
+		if (folderChanged) {
+			await Promise.all(this.store.loadedPaths().map((note) => this.store.reloadFromDisk(note)));
+		}
 		this.refreshAll();
 	}
 
@@ -767,7 +770,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 	}
 }
 
-class InkPagesSettingTab extends PluginSettingTab {
+export class InkPagesSettingTab extends PluginSettingTab {
 	constructor(
 		app: App,
 		private readonly plugin: InkPagesPlugin,
@@ -803,8 +806,8 @@ class InkPagesSettingTab extends PluginSettingTab {
 			return;
 		}
 		if (key === "mathAutoDelayMs") {
-			const n = Number(value);
-			if (Number.isFinite(n)) this.plugin.updateSettings({ mathAutoDelayMs: Math.min(3500, Math.max(600, Math.round(n))) });
+			const n = sanitizeMathAutoDelayMs(value, NaN);
+			if (!Number.isNaN(n)) this.plugin.updateSettings({ mathAutoDelayMs: n });
 			return;
 		}
 		if (key === "screenshotFolder") {
@@ -990,8 +993,8 @@ class InkPagesSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Auto-convert pause (ms)",
-						desc: "How long after the last stroke Formula mode waits before converting (600–3500 ms, default 1200).",
-						control: { type: "number", key: "mathAutoDelayMs", min: 600, max: 3500, step: 100 },
+						desc: `How long after the last stroke Formula mode waits before converting (${MATH_AUTO_DELAY_MIN}–${MATH_AUTO_DELAY_MAX} ms, default ${DEFAULT_MATH_AUTO_DELAY_MS}).`,
+						control: { type: "number", key: "mathAutoDelayMs", min: MATH_AUTO_DELAY_MIN, max: MATH_AUTO_DELAY_MAX, step: 100 },
 					},
 					{
 						name: "LaTeX delimiters",
