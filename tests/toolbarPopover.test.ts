@@ -311,6 +311,10 @@ class FakeDocument extends FakeNode {
 		this.appendChild(this.body);
 	}
 
+	querySelector(sel: string): FakeElement | null {
+		return this.body.querySelector(sel);
+	}
+
 	createElementNS(_ns: string, tag: string): FakeElement {
 		return new FakeElement(this, tag);
 	}
