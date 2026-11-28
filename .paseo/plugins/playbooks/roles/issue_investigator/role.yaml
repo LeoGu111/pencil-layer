@@ -1,0 +1,4 @@
+title: Issue Investigator
+readonly: true
+agent:
+  tier: worker

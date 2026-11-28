@@ -1,0 +1,79 @@
+title: Process GitHub Issues (Autopilot)
+description: Discovers open GitHub issues in LeoGu111/pencil-layer and fans out autonomous issue-to-merge runs to solve, review, and merge them without human intervention.
+
+manager:
+  mode: none
+
+isolation:
+  mode: worktree
+  base: main
+
+inputs:
+  label:
+    type: string
+    default: all
+    description: Optional GitHub label filter (or "all" for all open issues)
+  max_issues:
+    type: number
+    default: 5
+    description: Maximum number of open issues to process in this batch
+  base_branch:
+    type: string
+    default: main
+    description: Target base branch for pull requests and merges
+  merge_method:
+    type: enum
+    values: [squash, merge, rebase]
+    default: squash
+    description: GitHub merge method used when merging approved pull requests
+
+outputs:
+  total:
+    type: number
+    value: "{{ steps.solve_issues.outputs.total }}"
+  completed:
+    type: number
+    value: "{{ steps.solve_issues.outputs.completed }}"
+  failed:
+    type: number
+    value: "{{ steps.solve_issues.outputs.failed }}"
+
+steps:
+  - id: fetch_issues
+    title: Fetch open GitHub issues
+    short_title: Fetch issues
+    description: Queries open GitHub issues, filters out blocked/manual issues and issues that already have an open PR, and outputs the batch list.
+    role:
+      name: issue_lister
+      prompt: |
+        List up to {{ inputs.max_issues }} open GitHub issues in `LeoGu111/pencil-layer` (label filter: `{{ inputs.label }}`) that are ready for automated resolution and do not already have an open pull request.
+    inputs: [label, max_issues]
+    outputs:
+      items: { type: list, description: "Ready GitHub issues: [{number, title}]" }
+      count: { type: number, description: Number of issues selected for this batch }
+    retries: 1
+    timeout: 10m
+
+  - id: solve_issues
+    title: Solve and merge issues
+    short_title: Solve issues
+    description: Runs issue-to-merge in parallel (up to 2 active worktrees) for each discovered GitHub issue.
+    needs: [fetch_issues]
+    inputs:
+      items: "{{ steps.fetch_issues.outputs.items }}"
+      base_branch: "{{ playbook.inputs.base_branch }}"
+      merge_method: "{{ playbook.inputs.merge_method }}"
+    fanout:
+      playbook: issue-to-merge
+      items: "{{ inputs.items }}"
+      key: "issue-{{ item.number }}"
+      inputs:
+        issue_number: "{{ item.number }}"
+        base_branch: "{{ inputs.base_branch }}"
+        merge_method: "{{ inputs.merge_method }}"
+      workspace_name: "Issue #{{ item.number }}: {{ item.title }}"
+      max_active: 2
+      cancel_children: true
+    on:
+      some_failed: complete
+    timeout: 6h

@@ -1,0 +1,4 @@
+title: PR Reviewer
+readonly: true
+agent:
+  tier: reviewer

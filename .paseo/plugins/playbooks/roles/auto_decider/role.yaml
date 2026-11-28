@@ -1,0 +1,4 @@
+title: Autonomous Gate Decider
+readonly: true
+agent:
+  tier: reviewer
