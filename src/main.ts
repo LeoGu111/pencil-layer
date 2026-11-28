@@ -46,6 +46,7 @@ import {
 	sanitizeFolder,
 	localOnly,
 	needsLocalMigration,
+	resolveGeminiApiKey,
 	sanitizeHoldMs,
 	sanitizeLocal,
 	sanitizeSynced,
@@ -296,7 +297,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		new GeminiAssistantModal(
 			this.app,
 			{
-				getApiKey: () => this.settings.geminiApiKey || this.settings.mathApiKey,
+				getApiKey: () => resolveGeminiApiKey(this.settings),
 				setApiKey: (key) => this.updateSettings({ geminiApiKey: key }),
 				getModel: () => this.settings.geminiModel,
 				setModel: (model) => this.updateSettings({ geminiModel: model }),
@@ -374,7 +375,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 
 	/**
 	 * Desktop with "Mouse draws" off and no pen seen on this device: the slim toolbar (Undo, Redo,
-	 * Select, Show/Hide ink, ⋯). With a pen (Surface Pen, Wacom, …) the full drawing toolbar shows.
+	 * Draw with mouse, AI, Select, Show/Hide ink, ⋯). With a pen (Surface Pen, Wacom, …) the full drawing toolbar shows.
 	 */
 	isSlim(): boolean {
 		return !Platform.isMobile && !this.settings.mouseDraws && !this.settings.penDevice;
