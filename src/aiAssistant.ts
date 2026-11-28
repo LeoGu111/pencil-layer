@@ -248,7 +248,6 @@ export class GeminiAssistantModal extends Modal {
 		this.titleEl.setText("Gemini (Google AI Pro)");
 
 		const hasKey = this.host.getApiKey().trim().length > 0;
-		const hasImage = Boolean(this.opts.imageBase64Png);
 
 		// Account-first hero card (zero API key needed!)
 		const accountCard = contentEl.createDiv({ cls: "pl-ai-account-card" });
