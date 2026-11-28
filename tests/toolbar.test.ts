@@ -239,6 +239,9 @@ class MockDoc {
 	removeEventListener(type: string, fn: (e: unknown) => void): void {
 		this.listeners.get(type)?.delete(fn);
 	}
+	querySelector(_sel: string): MockEl | null {
+		return null;
+	}
 }
 
 function clickEl(el: MockEl): void {
