@@ -8,7 +8,13 @@ import type { BBox } from "./geometry";
 import type { Stroke } from "./model";
 import { freeCanvas, renderInkCanvas } from "./screenshot";
 import { cleanVisionLatexResponse, recognizeMathFromStrokes } from "./mathLatex";
-import { resolveGeminiApiKey, type GeminiModel, type MathVisionProvider } from "./settings";
+import {
+	DEFAULT_GEMINI_MODEL,
+	resolveGeminiApiKey,
+	sanitizeGeminiModel,
+	type GeminiModel,
+	type MathVisionProvider,
+} from "./settings";
 
 export interface VisionMathOptions {
 	provider: MathVisionProvider;
@@ -46,8 +52,9 @@ const PROMPT =
 	"Transcribe this handwritten mathematical formula into clean LaTeX. Output ONLY the raw LaTeX expression without surrounding $ or $$ delimiters and without markdown code fences.";
 
 async function callGemini(base64Png: string, apiKey: string, model: GeminiModel): Promise<string> {
+	const safeModel = sanitizeGeminiModel(model, DEFAULT_GEMINI_MODEL);
 	const res = await requestUrl({
-		url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+		url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(safeModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		throw: false,
@@ -138,7 +145,7 @@ export async function recognizeMathStrokes(
 	if (effectiveProvider !== "offline" && key) {
 		try {
 			const png = strokesToPngBase64(overlayStrokes, box);
-			const model: GeminiModel = opts.geminiModel ?? "gemini-4-hydrogen";
+			const model = sanitizeGeminiModel(opts.geminiModel, DEFAULT_GEMINI_MODEL);
 			const out = effectiveProvider === "gemini" ? await callGemini(png, key, model) : await callOpenAI(png, key);
 			if (out) return { tex: out, usedVision: true };
 		} catch (err) {

@@ -24,6 +24,7 @@ vi.mock("../src/screenshot", () => ({
 }));
 
 import { recognizeMathStrokes } from "../src/mathVision";
+import type { GeminiModel } from "../src/settings";
 
 function sampleOneStroke(): Stroke[] {
 	return [
@@ -142,5 +143,56 @@ describe("mathVision", () => {
 		});
 		expect(mockRequestUrl).not.toHaveBeenCalled();
 		expect(noKey).toEqual({ tex: "1", usedVision: false });
+	});
+
+	it("uses valid Gemini 2.5 Developer API model IDs by default and sanitizes legacy/invalid values", async () => {
+		mockRequestUrl.mockResolvedValue({
+			status: 200,
+			json: { candidates: [{ content: { parts: [{ text: "\\frac{1}{2}" }] } }] },
+		});
+
+		// Default when geminiModel is omitted
+		await recognizeMathStrokes(sampleOneStroke(), SAMPLE_BOX, {
+			provider: "gemini",
+			apiKey: "",
+			geminiApiKey: "AIza-gemini-secret",
+		});
+		expect(mockRequestUrl.mock.calls[0]?.[0]?.url).toBe(
+			"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AIza-gemini-secret",
+		);
+
+		// Explicit valid model
+		mockRequestUrl.mockClear();
+		await recognizeMathStrokes(sampleOneStroke(), SAMPLE_BOX, {
+			provider: "gemini",
+			apiKey: "",
+			geminiApiKey: "AIza-gemini-secret",
+			geminiModel: "gemini-2.5-pro",
+		});
+		expect(mockRequestUrl.mock.calls[0]?.[0]?.url).toBe(
+			"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIza-gemini-secret",
+		);
+
+		// Legacy broken model IDs are transparently sanitized
+		const legacyCases: { input: string; expected: string }[] = [
+			{ input: "gemini-4-hydrogen", expected: "gemini-2.5-flash" },
+			{ input: "gemini-4-argon", expected: "gemini-2.5-pro" },
+			{ input: "gemini-4-neon", expected: "gemini-2.5-pro" },
+			{ input: "gemini-4-carbon", expected: "gemini-2.5-pro" },
+			{ input: "gemini-3.8-flash", expected: "gemini-2.5-flash-lite" },
+			{ input: "unknown-model", expected: "gemini-2.5-flash" },
+		];
+		for (const { input, expected } of legacyCases) {
+			mockRequestUrl.mockClear();
+			await recognizeMathStrokes(sampleOneStroke(), SAMPLE_BOX, {
+				provider: "gemini",
+				apiKey: "",
+				geminiApiKey: "AIza-gemini-secret",
+				geminiModel: input as GeminiModel,
+			});
+			expect(mockRequestUrl.mock.calls[0]?.[0]?.url).toBe(
+				`https://generativelanguage.googleapis.com/v1beta/models/${expected}:generateContent?key=AIza-gemini-secret`,
+			);
+		}
 	});
 });

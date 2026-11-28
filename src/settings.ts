@@ -16,11 +16,17 @@ import { DOC_FONTS, DocFont, EXPORT_STYLES, ExportStyle } from "./docStyle";
 import { PencilGestureAction, sanitizePencilGestureAction } from "./pencilGestures";
 import type { MathDelimiters, MathVisionProvider } from "./mathLatex";
 import { PAGE_GUIDE_FORMATS, PageGuideFormat } from "./pageGuides";
-import type { GeminiModel } from "./aiAssistant";
 
 export type { MathDelimiters, MathVisionProvider } from "./mathLatex";
 export type { PageGuideFormat } from "./pageGuides";
-export type { GeminiModel } from "./aiAssistant";
+
+export type GeminiModel = "gemini-2.5-flash" | "gemini-2.5-pro" | "gemini-2.5-flash-lite";
+export const DEFAULT_GEMINI_MODEL: GeminiModel = "gemini-2.5-flash";
+export const GEMINI_MODELS: readonly { value: GeminiModel; label: string }[] = [
+	{ value: "gemini-2.5-flash", label: "Gemini 2.5 Flash (Default · fast)" },
+	{ value: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Deep thinking · Math & STEM)" },
+	{ value: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite (Ultra-fast)" },
+];
 
 export type ActiveTool = Tool | "eraser" | "lasso";
 /** Pen presets. "dashed" was "dotted" before Stage A2 (migrated on load). */
@@ -313,7 +319,7 @@ export function defaultLocal(_isMobile: boolean): LocalSettings {
 		mathProvider: "offline",
 		mathApiKey: "",
 		geminiApiKey: "",
-		geminiModel: "gemini-4-hydrogen",
+		geminiModel: DEFAULT_GEMINI_MODEL,
 		pageGuide: "A4",
 		tapToType: true,
 		eraserMode: "stroke",
@@ -337,17 +343,12 @@ const ERASER_MODES: readonly EraserMode[] = ["stroke", "precise"];
 const ERASER_SIZES: readonly EraserSize[] = ["s", "m", "l"];
 const MATH_DELIMITERS: readonly MathDelimiters[] = ["auto", "inline", "block"];
 const MATH_PROVIDERS: readonly MathVisionProvider[] = ["offline", "gemini", "openai"];
-const GEMINI_MODEL_VALUES: readonly GeminiModel[] = [
-	"gemini-4-hydrogen",
-	"gemini-4-neon",
-	"gemini-4-argon",
-	"gemini-4-carbon",
-	"gemini-3.8-flash",
-];
+const GEMINI_MODEL_VALUES: readonly GeminiModel[] = GEMINI_MODELS.map((m) => m.value);
 
-function sanitizeGeminiModel(v: unknown, fallback: GeminiModel): GeminiModel {
-	if (v === "gemini-2.5-flash") return "gemini-4-hydrogen";
-	if (v === "gemini-2.5-pro") return "gemini-4-argon";
+export function sanitizeGeminiModel(v: unknown, fallback: GeminiModel = DEFAULT_GEMINI_MODEL): GeminiModel {
+	if (v === "gemini-4-hydrogen") return "gemini-2.5-flash";
+	if (v === "gemini-4-argon" || v === "gemini-4-neon" || v === "gemini-4-carbon") return "gemini-2.5-pro";
+	if (v === "gemini-3.8-flash") return "gemini-2.5-flash-lite";
 	return oneOf(GEMINI_MODEL_VALUES, v, fallback);
 }
 const LASSO_FILTERS: readonly LassoFilter[] = ["both", "pen", "highlighter"];
