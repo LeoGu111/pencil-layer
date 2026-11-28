@@ -19,13 +19,14 @@
  */
 import { EditorView, PluginValue, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import type { Extension, Text } from "@codemirror/state";
-import { Notice, Platform, editorInfoField, setIcon, setTooltip } from "obsidian";
+import { Notice, Platform, editorInfoField, finishRenderMath, loadMathJax, renderMath, setIcon, setTooltip } from "obsidian";
 import { InkFile, PenStyle, Point, Stroke, Tool, hashLine, isEmptyInk, newId, resolveAnchor } from "./model";
 import { BBox, bbox, dashArray, hitTestStrokeSegment, isCenterline, isDashed, strokeToPath } from "./geometry";
-import { formatLatexFormula } from "./mathLatex";
+import { formatLatexFormula, isBlockLatex, stripLatexDelimiters } from "./mathLatex";
+import { MathInsertionLine, VerticalBand, planMathBarTop, planMathInsertion } from "./mathBar";
 import { recognizeMathStrokes, strokesToPngBase64 } from "./mathVision";
 import { buildPageGuideLayout, computeCanvasBottomPadding } from "./pageGuides";
-import { TapLineInfo, insertionPosForY, planTapToType } from "./tapToType";
+import { TapLineInfo, planTapToType } from "./tapToType";
 import type { AssistantLaunchOptions } from "./aiAssistant";
 import {
 	PinchActivation,
@@ -39,6 +40,8 @@ import {
 	pinchScale,
 	scrollForZoomAnchor,
 	wheelZoomFactor,
+	zoomSpacerSize,
+	zoomedSizerMarginLeft,
 } from "./zoom";
 import {
 	CurveBuilder,
@@ -251,6 +254,31 @@ interface Geometry {
 	width: number;
 	/** Height from documentTop to the bottom of `.cm-content`. */
 	height: number;
+	/** Overlay Y where Page 1 begins (negative when `.inline-title` is visible above `docTop`, else 0). */
+	guideStartY: number;
+	/** Unzoomed CSS px of scrollable space above `guideStartY` (determines whether top label sits above the border). */
+	guideRoomAbove: number;
+}
+
+const GUIDE_TOP_LABEL_CLEARANCE = 16;
+
+function findInlineTitle(sizerEl: HTMLElement | null): Element | null {
+	const children = sizerEl?.children;
+	if (!children) return null;
+	for (let i = 0; i < children.length; i++) {
+		const c = children[i];
+		if (c.classList?.contains("inline-title")) return c;
+	}
+	return null;
+}
+
+function hasVisibleInlineTitle(sizerEl: HTMLElement | null, docTop: number): boolean {
+	const el = findInlineTitle(sizerEl);
+	if (!el || typeof el.getBoundingClientRect !== "function") return false;
+	const cs = getComputedStyle(el);
+	if (cs.display === "none" || cs.visibility === "hidden") return false;
+	const rect = el.getBoundingClientRect();
+	return rect.height > 0 && rect.width > 0 && rect.top < docTop;
 }
 
 /** Bookkeeping shared by inputs that may turn out to be a Pencil tap. */
@@ -465,6 +493,8 @@ export class InkView implements PluginValue {
 		| null = null;
 	private readonly guideTouches = new Map<number, XY>();
 	private guidePinchStart: { origin: XY; angle: number; radius: number; a: XY; b: XY; idA: number; idB: number } | null = null;
+	/** Transient angle/radius while rotating/resizing a guide; persisted once on pointer end. */
+	private guideDraft: { rulerAngle?: number; setSquareAngle?: number; compassRadius?: number } | null = null;
 	/** Dynamic extra blank pages so empty/short notes can always be scrolled down cleanly. */
 	private extraPages = 2;
 	private lastBottomPad = -1;
@@ -472,12 +502,15 @@ export class InkView implements PluginValue {
 	private zoom = 1;
 	private sizerEl: HTMLElement | null = null;
 	private zoomBaseSizerWidth: number | null = null;
+	private zoomBaseCentered = false;
+	private lastZoomMarginLeft: number | null = null;
 	private zoomSpacer: HTMLElement | null = null;
 	private zoomBadge: HTMLElement | null = null;
 	private measuredLineTops: ReadonlyMap<number, number> | null = null;
 	private pinch: { activation: PinchActivation; startZoom: number; prevMid: { x: number; y: number }; lastZoom: number } | null = null;
 	/** Floating Formula preview/edit bar (keeps handwritten strokes safe until confirmed). */
 	private mathBarEl: HTMLElement | null = null;
+	private mathPreviewSeq = 0;
 	private pendingMath: { path: string; strokeIds: string[]; rawTex: string; midY: number; box: BBox } | null = null;
 
 	/** Lasso selection (strokes on the canvas) and the live drag transform. */
@@ -499,8 +532,6 @@ export class InkView implements PluginValue {
 	private hoverAt: XY | null = null;
 	private hoverRaf = 0;
 	private hoverCursor = "";
-	/** [Stage K] Stub space-controls object; replaced by a real SpaceUi when that class lands. */
-	private readonly spaceUi = { isControl: (_target: EventTarget | null): boolean => false };
 
 	constructor(
 		readonly view: EditorView,
@@ -585,6 +616,7 @@ export class InkView implements PluginValue {
 		sd.addEventListener("touchend", this.onTouch, capActive);
 		sd.addEventListener("touchcancel", this.onTouch, capActive);
 		sd.addEventListener("wheel", this.onWheel, capActive);
+		sd.addEventListener("scroll", this.onScroll, { passive: true });
 		sd.addEventListener("click", this.onEditorClick);
 		for (const t of SUPPRESSED) sd.addEventListener(t, this.onCompatMouse, capActive);
 
@@ -649,6 +681,7 @@ export class InkView implements PluginValue {
 		sd.removeEventListener("touchend", this.onTouch, true);
 		sd.removeEventListener("touchcancel", this.onTouch, true);
 		sd.removeEventListener("wheel", this.onWheel, true);
+		sd.removeEventListener("scroll", this.onScroll);
 		sd.removeEventListener("click", this.onEditorClick);
 		for (const t of SUPPRESSED) sd.removeEventListener(t, this.onCompatMouse, true);
 		this.clearMathBuffer();
@@ -657,6 +690,10 @@ export class InkView implements PluginValue {
 		if (this.raf) window.cancelAnimationFrame(this.raf);
 		if (this.switchTimer !== null) window.clearTimeout(this.switchTimer);
 		this.cancelActive();
+		this.guideDraft = null;
+		this.guideDrag = null;
+		this.guidePinchStart = null;
+		this.guideTouches.clear();
 		this.detach();
 		this.svg.remove();
 		this.menuEl?.remove();
@@ -945,8 +982,13 @@ export class InkView implements PluginValue {
 				}
 				const geo = this.readGeometry(view);
 				const { ruler, setSquare, compass } = this.host.getSettings();
-				if (!ruler && !setSquare && !compass) this.guideOrigin = null;
-				else if (!this.guideOrigin) {
+				if (!ruler && !setSquare && !compass) {
+					this.guideOrigin = null;
+					this.guideDraft = null;
+					this.guideDrag = null;
+					this.guidePinchStart = null;
+					this.guideTouches.clear();
+				} else if (!this.guideOrigin) {
 					const scroller = view.scrollDOM;
 					const sy = this.effectiveScaleY();
 					const visTop = Math.max(0, scroller.scrollTop / sy - geo.top);
@@ -961,6 +1003,7 @@ export class InkView implements PluginValue {
 					this.syncCanvasRoom();
 					this.render(geo);
 					this.renderGuide();
+					this.syncZoomMargin();
 					this.updateZoomSpacer();
 				} finally {
 					this.measuredLineTops = null;
@@ -1031,28 +1074,45 @@ export class InkView implements PluginValue {
 		const borderT = parseFloat(cs.borderTopWidth) || 0;
 		const hasLiveHeight = (cd.offsetHeight > 0 || parseFloat(cs.height) > 0) && cRect.height > 0;
 		const docTop = hasLiveHeight || this.zoom !== 1 ? cRect.top + (borderT + padT) * sy : view.documentTop;
+		const sRect = sd.getBoundingClientRect();
+		const sdCs = getComputedStyle(sd);
+		const sdBorderT = parseFloat(sdCs.borderTopWidth) || 0;
+		const sdScaleX = sd.offsetWidth > 0 && sRect.width > 0 ? sRect.width / sd.offsetWidth : 1;
+		const sdScaleY = sd.offsetHeight > 0 && sRect.height > 0 ? sRect.height / sd.offsetHeight : 1;
+		const scrollOriginTop = sRect.top + sdBorderT * sdScaleY - (sd.scrollTop || 0) * sdScaleY;
 		if (this.sizerEl && this.svg.parentElement === this.sizerEl) {
 			const hRect = this.sizerEl.getBoundingClientRect();
 			const hCs = getComputedStyle(this.sizerEl);
 			const hBorderL = parseFloat(hCs.borderLeftWidth) || 0;
 			const hBorderT = parseFloat(hCs.borderTopWidth) || 0;
+			const hPadT = parseFloat(hCs.paddingTop) || 0;
+			const top = (docTop - hRect.top) / sy - hBorderT;
+			const guideStartY = hasVisibleInlineTitle(this.sizerEl, docTop) ? Math.min(0, -top + hPadT) : 0;
+			const page1ScreenTop = docTop + guideStartY * sy;
+			const guideRoomAbove = Number.isFinite(page1ScreenTop - scrollOriginTop)
+				? Math.max(0, (page1ScreenTop - scrollOriginTop) / sy)
+				: 0;
 			return {
 				left: (cRect.left - hRect.left) / sx - hBorderL + padL,
-				top: (docTop - hRect.top) / sy - hBorderT,
+				top,
 				width: Math.max(0, cd.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0)),
 				height: Math.max(0, (cRect.bottom - docTop) / sy),
+				guideStartY,
+				guideRoomAbove,
 			};
 		}
-		const sRect = sd.getBoundingClientRect();
-		const sdScaleX = sd.offsetWidth > 0 && sRect.width > 0 ? sRect.width / sd.offsetWidth : 1;
-		const sdScaleY = sd.offsetHeight > 0 && sRect.height > 0 ? sRect.height / sd.offsetHeight : 1;
 		const baseLeft = sRect.left - sd.scrollLeft * sdScaleX;
 		const baseTop = sRect.top - sd.scrollTop * sdScaleY;
+		const guideRoomAbove = Number.isFinite(docTop - scrollOriginTop)
+			? Math.max(0, (docTop - scrollOriginTop) / sdScaleY)
+			: 0;
 		return {
 			left: (cRect.left - baseLeft) / sdScaleX + padL * (sx / sdScaleX),
 			top: (docTop - baseTop) / sdScaleY,
 			width: Math.max(0, cd.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0)),
 			height: Math.max(0, (cRect.bottom - docTop) / sy),
+			guideStartY: 0,
+			guideRoomAbove,
 		};
 	}
 
@@ -1216,8 +1276,14 @@ export class InkView implements PluginValue {
 	zoomBy(factor: number): void {
 		const sd = this.view.scrollDOM;
 		const r = sd.getBoundingClientRect();
-		const focal = { x: r.left + (sd.clientWidth || 400) / 2, y: r.top + (sd.clientHeight || 400) / 2 };
-		this.setZoom(this.zoom * factor, focal);
+		const anchorEl = this.sizerEl ?? this.zoomTargetEl() ?? this.view.contentDOM;
+		const aRect = anchorEl.getBoundingClientRect();
+		const scrollLeft = sd.scrollLeft || 0;
+		const focalY = r.top + (sd.clientHeight || 400) / 2;
+		// Keep the page's left edge visible when zooming in from scrollLeft = 0 (or while the left edge
+		// is still inside the viewport) so +/- commands never clip line starts off the left edge.
+		const focalX = scrollLeft > 0 && aRect.left <= r.left ? r.left : undefined;
+		this.setZoom(this.zoom * factor, { x: focalX, y: focalY });
 	}
 
 	zoomIn(): void {
@@ -1232,7 +1298,11 @@ export class InkView implements PluginValue {
 		this.setZoom(1);
 	}
 
-	setZoom(nextZoom: number, focalClient?: { x: number; y: number }, prevFocalClient?: { x: number; y: number }): void {
+	setZoom(
+		nextZoom: number,
+		focalClient?: { x?: number; y?: number },
+		prevFocalClient?: { x?: number; y?: number },
+	): void {
 		const target = clampZoom(nextZoom, ZOOM_MIN, ZOOM_MAX);
 		const prev = this.zoom;
 		const sd = this.view.scrollDOM;
@@ -1242,31 +1312,47 @@ export class InkView implements PluginValue {
 		const sizer = this.sizerEl ?? this.zoomTargetEl();
 		const anchorEl = sizer ?? this.view.contentDOM;
 		const beforeRect = anchorEl.getBoundingClientRect();
+		const sdCs = typeof getComputedStyle === "function" ? getComputedStyle(sd) : null;
+		const padL = parseFloat(sdCs?.paddingLeft ?? "") || 0;
 		if (prev === 1 && target !== 1 && anchorEl && anchorEl.offsetWidth > 0) {
 			this.zoomBaseSizerWidth = anchorEl.offsetWidth;
+			this.zoomBaseCentered = sizer ? (sizer.offsetLeft || 0) > padL + 1 : false;
 		} else if (target === 1) {
 			this.zoomBaseSizerWidth = null;
+			this.zoomBaseCentered = false;
 		}
 		this.zoom = target;
 		this.applyZoomDom();
-		if (focalClient && prev > 0) {
+		if (target === 1 && prev !== 1) {
+			sd.scrollLeft = 0;
+		} else if (focalClient && prev > 0) {
 			const ratio = target / prev;
 			const afterRect = anchorEl.getBoundingClientRect();
 			if ((beforeRect.width ?? 0) > 0 && (afterRect.width ?? 0) > 0) {
 				const pf = prevFocalClient ?? focalClient;
-				const curX = afterRect.left + (pf.x - beforeRect.left) * ratio;
-				const curY = afterRect.top + (pf.y - beforeRect.top) * ratio;
 				const sdScaleX = sd.offsetWidth > 0 && sRect.width > 0 ? sRect.width / sd.offsetWidth : 1;
 				const sdScaleY = sd.offsetHeight > 0 && sRect.height > 0 ? sRect.height / sd.offsetHeight : 1;
-				sd.scrollLeft = Math.max(0, sd.scrollLeft + (curX - focalClient.x) / sdScaleX);
-				sd.scrollTop = Math.max(0, sd.scrollTop + (curY - focalClient.y) / sdScaleY);
+				if (focalClient.x !== undefined) {
+					const pfX = pf.x ?? focalClient.x;
+					const curX = afterRect.left + (pfX - beforeRect.left) * ratio;
+					sd.scrollLeft = Math.max(0, sd.scrollLeft + (curX - focalClient.x) / sdScaleX);
+				}
+				if (focalClient.y !== undefined) {
+					const pfY = pf.y ?? focalClient.y;
+					const curY = afterRect.top + (pfY - beforeRect.top) * ratio;
+					sd.scrollTop = Math.max(0, sd.scrollTop + (curY - focalClient.y) / sdScaleY);
+				}
 			} else {
-				const fx0 = (prevFocalClient?.x ?? focalClient.x) - sRect.left;
-				const fy0 = (prevFocalClient?.y ?? focalClient.y) - sRect.top;
-				const fx1 = focalClient.x - sRect.left;
-				const fy1 = focalClient.y - sRect.top;
-				sd.scrollLeft = scrollForZoomAnchor(oldScrollLeft, fx0, ratio, fx1);
-				sd.scrollTop = scrollForZoomAnchor(oldScrollTop, fy0, ratio, fy1);
+				if (focalClient.x !== undefined) {
+					const fx0 = (prevFocalClient?.x ?? focalClient.x) - sRect.left;
+					const fx1 = focalClient.x - sRect.left;
+					sd.scrollLeft = scrollForZoomAnchor(oldScrollLeft, fx0, ratio, fx1);
+				}
+				if (focalClient.y !== undefined) {
+					const fy0 = (prevFocalClient?.y ?? focalClient.y) - sRect.top;
+					const fy1 = focalClient.y - sRect.top;
+					sd.scrollTop = scrollForZoomAnchor(oldScrollTop, fy0, ratio, fy1);
+				}
 			}
 		}
 		this.applyGeometry(this.readGeometry(this.view));
@@ -1287,6 +1373,34 @@ export class InkView implements PluginValue {
 		return null;
 	}
 
+	private computeZoomMarginLeft(sizer: HTMLElement): number {
+		const sd = this.view.scrollDOM;
+		const sdCs = typeof getComputedStyle === "function" ? getComputedStyle(sd) : null;
+		const padL = parseFloat(sdCs?.paddingLeft ?? "") || 0;
+		const padR = parseFloat(sdCs?.paddingRight ?? "") || 0;
+		const baseWidth = this.zoomBaseSizerWidth ?? sizer.offsetWidth;
+		return zoomedSizerMarginLeft({
+			containerWidth: sd.clientWidth || 0,
+			paddingLeft: padL,
+			paddingRight: padR,
+			baseWidth,
+			zoom: this.zoom,
+			centered: this.zoomBaseCentered,
+		});
+	}
+
+	private syncZoomMargin(): void {
+		if (this.zoom === 1) return;
+		const sizer = this.sizerEl ?? this.zoomTargetEl();
+		if (!sizer) return;
+		const marginLeft = this.computeZoomMarginLeft(sizer);
+		if (this.lastZoomMarginLeft !== null && Math.abs(marginLeft - this.lastZoomMarginLeft) < 0.5) return;
+		this.lastZoomMarginLeft = marginLeft;
+		sizer.setCssProps({
+			marginLeft: `${marginLeft}px`,
+		});
+	}
+
 	private applyZoomDom(): void {
 		const z = this.zoom;
 		const sizer = this.sizerEl ?? this.zoomTargetEl();
@@ -1298,14 +1412,29 @@ export class InkView implements PluginValue {
 				sizer.appendChild(this.svg);
 			}
 			sizer.classList.toggle("pl-zoom-target", z !== 1);
-			sizer.setCssProps({
-				transform: z === 1 ? "" : `scale(${z})`,
-				width: widthLock,
-				minWidth: widthLock,
-				maxWidth: widthLock,
-			});
+			if (z === 1) {
+				this.lastZoomMarginLeft = null;
+				sizer.setCssProps({
+					transform: "",
+					width: "",
+					minWidth: "",
+					maxWidth: "",
+					marginLeft: "",
+				});
+			} else {
+				const marginLeft = this.computeZoomMarginLeft(sizer);
+				this.lastZoomMarginLeft = marginLeft;
+				sizer.setCssProps({
+					transform: `scale(${z})`,
+					width: widthLock,
+					minWidth: widthLock,
+					maxWidth: widthLock,
+					marginLeft: `${marginLeft}px`,
+				});
+			}
 			this.svg.setCssProps({ transform: "" });
 		} else {
+			this.lastZoomMarginLeft = null;
 			const cd = this.view.contentDOM;
 			cd.classList?.toggle("pl-zoom-target", z !== 1);
 			cd.setCssProps?.({
@@ -1322,10 +1451,18 @@ export class InkView implements PluginValue {
 	private resetZoomDom(): void {
 		this.zoom = 1;
 		this.zoomBaseSizerWidth = null;
+		this.zoomBaseCentered = false;
+		this.lastZoomMarginLeft = null;
 		const sizer = this.sizerEl ?? this.zoomTargetEl();
 		if (sizer) {
 			sizer.classList.remove("pl-zoom-target");
-			sizer.setCssProps({ transform: "", width: "", minWidth: "", maxWidth: "" });
+			sizer.setCssProps({
+				transform: "",
+				width: "",
+				minWidth: "",
+				maxWidth: "",
+				marginLeft: "",
+			});
 		} else {
 			const cd = this.view.contentDOM;
 			cd.classList?.remove("pl-zoom-target");
@@ -1346,10 +1483,23 @@ export class InkView implements PluginValue {
 		if (!this.zoomSpacer || !this.zoomSpacer.isConnected) {
 			this.zoomSpacer = sd.createDiv({ cls: "pl-zoom-spacer", attr: { "aria-hidden": "true" } });
 		}
-		const w = Math.ceil((target.offsetLeft || 0) + Math.max(target.offsetWidth, (this.geo?.width ?? 0) + 80) * this.zoom);
-		const h = Math.ceil((target.offsetTop || 0) + Math.max(target.offsetHeight, (this.geo?.height ?? 0) + 120) * this.zoom);
-		this.zoomSpacer.style.width = `${w}px`;
-		this.zoomSpacer.style.height = `${h}px`;
+		const sdCs = typeof getComputedStyle === "function" ? getComputedStyle(sd) : null;
+		const padR = parseFloat(sdCs?.paddingRight ?? "") || 0;
+		const rightExtra = this.host.getSettings().pageGuide !== "off" ? 48 : 24;
+		const { width, height } = zoomSpacerSize({
+			offsetLeft: target.offsetLeft || 0,
+			offsetTop: target.offsetTop || 0,
+			targetWidth: target.offsetWidth,
+			targetHeight: target.offsetHeight,
+			geoRight: this.geo ? this.geo.left + this.geo.width : 0,
+			geoBottom: this.geo ? this.geo.top + this.geo.height : 0,
+			paddingRight: padR,
+			rightExtra,
+			bottomExtra: 120,
+			zoom: this.zoom,
+		});
+		this.zoomSpacer.style.width = `${width}px`;
+		this.zoomSpacer.style.height = `${height}px`;
 	}
 
 	private updateZoomBadge(): void {
@@ -1385,6 +1535,25 @@ export class InkView implements PluginValue {
 	// Drawing guides (Straight ruler, Set square, Compass) + Page boundaries
 	// -------------------------------------------------------------------------------------------
 
+	private guideRulerAngle(settings: InkSettings): number {
+		return this.guideDraft?.rulerAngle ?? settings.rulerAngle;
+	}
+
+	private guideSetSquareAngle(settings: InkSettings): number {
+		return this.guideDraft?.setSquareAngle ?? settings.setSquareAngle;
+	}
+
+	private guideCompassRadius(settings: InkSettings): number {
+		return this.guideDraft?.compassRadius ?? settings.compassRadius;
+	}
+
+	private commitGuideDraft(): void {
+		const draft = this.guideDraft;
+		if (!draft) return;
+		this.guideDraft = null;
+		this.host.updateSettings?.(draft);
+	}
+
 	private guideHalfSize(): number {
 		return Math.max(90, Math.min(180, (this.geo?.width ?? 480) * 0.36));
 	}
@@ -1392,8 +1561,8 @@ export class InkView implements PluginValue {
 	private guideEdges(): GuideEdge[] {
 		const settings = this.host.getSettings();
 		if (!this.guideOrigin) return [];
-		if (settings.ruler) return rulerGeometry(this.guideOrigin, settings.rulerAngle, RULER_HALF_LENGTH, RULER_HALF_THICKNESS).edges;
-		if (settings.setSquare) return setSquareEdges(this.guideOrigin, settings.setSquareAngle, this.guideHalfSize());
+		if (settings.ruler) return rulerGeometry(this.guideOrigin, this.guideRulerAngle(settings), RULER_HALF_LENGTH, RULER_HALF_THICKNESS).edges;
+		if (settings.setSquare) return setSquareEdges(this.guideOrigin, this.guideSetSquareAngle(settings), this.guideHalfSize());
 		return [];
 	}
 
@@ -1405,12 +1574,16 @@ export class InkView implements PluginValue {
 		const sx = this.effectiveScaleX() || 1;
 		const visW = Math.round(sd.clientWidth > 0 ? (sd.clientWidth * sdScaleX) / sx : geo.width);
 		const leftMargin = Math.max(0, Math.round(geo.left));
-		const key = `${fmt}:${Math.round(geo.width)}x${Math.round(geo.height)}:${visW}:${leftMargin}`;
+		const startKey = Math.round(geo.guideStartY);
+		const labelAbove = geo.guideRoomAbove >= GUIDE_TOP_LABEL_CLEARANCE;
+		const key = `${fmt}:${Math.round(geo.width)}x${Math.round(geo.height)}:${visW}:${leftMargin}:${startKey}:${labelAbove ? 1 : 0}`;
 		if (key === this.pageGuideKey) return;
 		this.pageGuideKey = key;
 		this.gGuides.replaceChildren();
-		const layout = buildPageGuideLayout(fmt, geo.width, geo.height, Math.max(200, visW - leftMargin));
+		const layout = buildPageGuideLayout(fmt, geo.width, geo.height, Math.max(200, visW - leftMargin), geo.guideStartY);
 		if (!layout) return;
+		const startY = layout.startY;
+		const endY = layout.endY;
 		const totalH = layout.totalHeight;
 		const sheetW = layout.sheetWidth;
 		const paperLeft = layout.paperLeftX;
@@ -1421,7 +1594,7 @@ export class InkView implements PluginValue {
 		if (leftOuterW > 4) {
 			const leftShade = svgEl("rect", "pl-guide-overflow");
 			leftShade.setAttribute("x", String(-leftMargin));
-			leftShade.setAttribute("y", "0");
+			leftShade.setAttribute("y", String(startY));
 			leftShade.setAttribute("width", String(leftOuterW));
 			leftShade.setAttribute("height", String(totalH));
 			this.gGuides.appendChild(leftShade);
@@ -1430,7 +1603,7 @@ export class InkView implements PluginValue {
 		if (rightShadeW > 2) {
 			const shade = svgEl("rect", "pl-guide-overflow");
 			shade.setAttribute("x", String(paperRight));
-			shade.setAttribute("y", "0");
+			shade.setAttribute("y", String(startY));
 			shade.setAttribute("width", String(rightShadeW));
 			shade.setAttribute("height", String(totalH));
 			this.gGuides.appendChild(shade);
@@ -1446,19 +1619,26 @@ export class InkView implements PluginValue {
 			this.gGuides.appendChild(l);
 		};
 		// Outer paper borders (exact DIN A4 = 21 cm, A3 = 29.7 cm, etc.)
-		addLine("pl-guide-line pl-guide-paper", paperLeft, 0, paperLeft, totalH);
-		addLine("pl-guide-line pl-guide-paper", paperRight, 0, paperRight, totalH);
-		addLine("pl-guide-line pl-guide-paper", paperLeft, 0, paperRight, 0);
+		addLine("pl-guide-line pl-guide-paper", paperLeft, startY, paperLeft, endY);
+		addLine("pl-guide-line pl-guide-paper", paperRight, startY, paperRight, endY);
+		addLine("pl-guide-line pl-guide-paper", paperLeft, startY, paperRight, startY);
 		// Subtle inner print margin lines (Druckrand: 1 cm inside left & right edges)
-		addLine("pl-guide-line pl-guide-print-margin", 0, 0, 0, totalH);
-		addLine("pl-guide-line pl-guide-print-margin", sheetW, 0, sheetW, totalH);
+		addLine("pl-guide-line pl-guide-print-margin", 0, startY, 0, endY);
+		addLine("pl-guide-line pl-guide-print-margin", sheetW, startY, sheetW, endY);
 
-		// Page 1 header badge showing true paper width + print margin.
+		// Page 1 header badge showing true paper width + print margin, placed above the top border
+		// when `.cm-scroller` has clearance so it never overlaps `.inline-title` or the first line.
 		const paperWCm = Math.round((layout.paperWidth / PX_PER_CM) * 10) / 10;
 		const marginCm = Math.round((layout.marginPx / PX_PER_CM) * 10) / 10;
 		const topLabel = svgEl("text", "pl-guide-label");
-		topLabel.setAttribute("x", "8");
-		topLabel.setAttribute("y", "14");
+		if (labelAbove) {
+			topLabel.setAttribute("x", "8");
+			topLabel.setAttribute("y", String(startY - 6));
+		} else {
+			topLabel.setAttribute("x", String(layout.labelRightX));
+			topLabel.setAttribute("y", String(startY + 14));
+			topLabel.setAttribute("text-anchor", "end");
+		}
 		topLabel.textContent = `${layout.metrics.label} (${paperWCm} cm · Druckrand ${marginCm} cm) · Seite 1`;
 		this.gGuides.appendChild(topLabel);
 
@@ -1467,7 +1647,7 @@ export class InkView implements PluginValue {
 
 			const label = svgEl("text", "pl-guide-label");
 			label.setAttribute("x", String(layout.labelRightX));
-			label.setAttribute("y", String(Math.max(14, y - 6)));
+			label.setAttribute("y", String(Math.max(startY + 14, y - 6)));
 			label.setAttribute("text-anchor", "end");
 			label.textContent = `${layout.metrics.label} · Ende Seite ${idx + 1}`;
 			this.gGuides.appendChild(label);
@@ -1508,7 +1688,7 @@ export class InkView implements PluginValue {
 
 		if (activeKind === "compass") {
 			const [x, y] = origin;
-			const r = settings.compassRadius;
+			const r = this.guideCompassRadius(settings);
 			this.guideOutline.setAttribute("d", `M ${x - r} ${y} a ${r} ${r} 0 0 1 ${2 * r} 0 a ${r} ${r} 0 0 1 ${-2 * r} 0 Z M ${x} ${y} h ${r}`);
 			let ticks = "";
 			for (let i = 0; i < 24; i++) {
@@ -1534,9 +1714,10 @@ export class InkView implements PluginValue {
 		}
 
 		if (activeKind === "ruler") {
-			const geom = rulerGeometry(origin, settings.rulerAngle, RULER_HALF_LENGTH, RULER_HALF_THICKNESS);
+			const rulerAngle = this.guideRulerAngle(settings);
+			const geom = rulerGeometry(origin, rulerAngle, RULER_HALF_LENGTH, RULER_HALF_THICKNESS);
 			const [tl, tr, br, bl] = geom.corners;
-			const rad = (settings.rulerAngle * Math.PI) / 180;
+			const rad = (rulerAngle * Math.PI) / 180;
 			const cos = Math.cos(rad);
 			const sin = Math.sin(rad);
 			const pt = (lx: number, ly: number): XY => [origin[0] + lx * cos - ly * sin, origin[1] + lx * sin + ly * cos];
@@ -1564,7 +1745,7 @@ export class InkView implements PluginValue {
 					num.setAttribute("x", lp[0].toFixed(1));
 					num.setAttribute("y", lp[1].toFixed(1));
 					num.setAttribute("text-anchor", "middle");
-					num.setAttribute("transform", `rotate(${settings.rulerAngle} ${lp[0].toFixed(1)} ${lp[1].toFixed(1)})`);
+					num.setAttribute("transform", `rotate(${rulerAngle} ${lp[0].toFixed(1)} ${lp[1].toFixed(1)})`);
 					num.textContent = String(mm / 10);
 					this.guideLabels.appendChild(num);
 				}
@@ -1576,8 +1757,8 @@ export class InkView implements PluginValue {
 			angleText.setAttribute("x", anglePos[0].toFixed(1));
 			angleText.setAttribute("y", anglePos[1].toFixed(1));
 			angleText.setAttribute("text-anchor", "middle");
-			angleText.setAttribute("transform", `rotate(${settings.rulerAngle} ${anglePos[0].toFixed(1)} ${anglePos[1].toFixed(1)})`);
-			angleText.textContent = `${Math.round(settings.rulerAngle)}°`;
+			angleText.setAttribute("transform", `rotate(${rulerAngle} ${anglePos[0].toFixed(1)} ${anglePos[1].toFixed(1)})`);
+			angleText.textContent = `${Math.round(rulerAngle)}°`;
 			this.guideLabels.appendChild(angleText);
 
 			const movePos = pt(-RULER_HALF_LENGTH + 26, 0);
@@ -1594,8 +1775,9 @@ export class InkView implements PluginValue {
 		}
 
 		// Set square (Geodreieck)
+		const setSquareAngle = this.guideSetSquareAngle(settings);
 		const half = this.guideHalfSize();
-		const edges = setSquareEdges(origin, settings.setSquareAngle, half);
+		const edges = setSquareEdges(origin, setSquareAngle, half);
 		const [a, b, c] = edges.map(([from]) => from);
 		const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
 		const dx = (b[0] - a[0]) / length;
@@ -1617,7 +1799,7 @@ export class InkView implements PluginValue {
 				num.setAttribute("x", lx.toFixed(1));
 				num.setAttribute("y", ly.toFixed(1));
 				num.setAttribute("text-anchor", "middle");
-				num.setAttribute("transform", `rotate(${settings.setSquareAngle} ${lx.toFixed(1)} ${ly.toFixed(1)})`);
+				num.setAttribute("transform", `rotate(${setSquareAngle} ${lx.toFixed(1)} ${ly.toFixed(1)})`);
 				num.textContent = String(mm / 10);
 				this.guideLabels.appendChild(num);
 			}
@@ -1634,7 +1816,7 @@ export class InkView implements PluginValue {
 		badge.setAttribute("x", String(cx));
 		badge.setAttribute("y", String(cy - 20));
 		badge.setAttribute("text-anchor", "middle");
-		badge.textContent = `${Math.round(settings.setSquareAngle)}°`;
+		badge.textContent = `${Math.round(setSquareAngle)}°`;
 		this.guideLabels.appendChild(badge);
 		addActionBtn(this.guideResetBtn, c[0] - 24, c[1] + 18, "0°", "Geodreieck auf 0° setzen");
 		addActionBtn(this.guideCloseBtn, c[0] + 24, c[1] + 18, "×", "Geodreieck schließen");
@@ -1658,11 +1840,11 @@ export class InkView implements PluginValue {
 		if (this.guideTouches.size === 2) {
 			const entries = [...this.guideTouches.entries()];
 			const s = this.host.getSettings();
-			const angle = s.ruler ? s.rulerAngle : s.setSquareAngle;
+			const angle = s.ruler ? this.guideRulerAngle(s) : this.guideSetSquareAngle(s);
 			this.guidePinchStart = {
 				origin: [...this.guideOrigin] as XY,
 				angle,
-				radius: s.compassRadius,
+				radius: this.guideCompassRadius(s),
 				idA: entries[0][0],
 				a: entries[0][1],
 				idB: entries[1][0],
@@ -1690,7 +1872,7 @@ export class InkView implements PluginValue {
 			return;
 		}
 		const startPointerAngle = (Math.atan2(y - this.guideOrigin[1], x - this.guideOrigin[0]) * 180) / Math.PI;
-		const startAngle = s.ruler ? s.rulerAngle : s.setSquareAngle;
+		const startAngle = s.ruler ? this.guideRulerAngle(s) : this.guideSetSquareAngle(s);
 		this.guideDrag = { mode: "rotate", id: event.pointerId, startAngle, startPointerAngle };
 	};
 
@@ -1710,11 +1892,11 @@ export class InkView implements PluginValue {
 				const tf = twoFingerGuideTransform(p.origin, p.angle, p.a, p.b, curA, curB, 3);
 				this.guideOrigin = tf.origin;
 				const s = this.host.getSettings();
-				if (s.ruler) this.host.updateSettings?.({ rulerAngle: tf.angle });
-				else if (s.setSquare) this.host.updateSettings?.({ setSquareAngle: tf.angle });
+				if (s.ruler) this.guideDraft = { rulerAngle: tf.angle };
+				else if (s.setSquare) this.guideDraft = { setSquareAngle: tf.angle };
 				else if (s.compass) {
 					const nextR = Math.max(40, Math.min(200, Math.round(p.radius * tf.scaleRatio)));
-					this.host.updateSettings?.({ compassRadius: nextR });
+					this.guideDraft = { compassRadius: nextR };
 				}
 				this.renderGuide();
 			}
@@ -1731,27 +1913,33 @@ export class InkView implements PluginValue {
 		} else if (drag.mode === "rotate") {
 			const curAng = (Math.atan2(y - this.guideOrigin[1], x - this.guideOrigin[0]) * 180) / Math.PI;
 			const nextAng = snapGuideAngle(drag.startAngle + (curAng - drag.startPointerAngle), 3);
-			if (s.ruler) this.host.updateSettings?.({ rulerAngle: nextAng });
-			else if (s.setSquare) this.host.updateSettings?.({ setSquareAngle: nextAng });
+			if (s.ruler) this.guideDraft = { rulerAngle: nextAng };
+			else if (s.setSquare) this.guideDraft = { setSquareAngle: nextAng };
 			this.renderGuide();
 		} else if (drag.mode === "radius") {
 			const nextR = Math.max(40, Math.min(200, Math.round(Math.hypot(x - this.guideOrigin[0], y - this.guideOrigin[1]))));
-			this.host.updateSettings?.({ compassRadius: nextR });
+			this.guideDraft = { compassRadius: nextR };
 			this.renderGuide();
 		}
 	};
 
 	private readonly onGuideEnd = (event: PointerEvent): void => {
+		const wasPinching = this.guidePinchStart !== null;
+		const wasDragging = this.guideDrag?.id === event.pointerId;
 		this.guideTouches.delete(event.pointerId);
 		if (this.guideTouches.size < 2) this.guidePinchStart = null;
-		if (this.guideDrag?.id === event.pointerId) this.guideDrag = null;
+		if (wasDragging) this.guideDrag = null;
+		if ((wasPinching && !this.guidePinchStart) || (wasDragging && !this.guideDrag)) {
+			this.commitGuideDraft();
+		}
 	};
 
 	private readonly onGuideResetDown = (event: PointerEvent): void => {
 		event.preventDefault();
 		event.stopPropagation();
+		this.guideDraft = null;
 		const s = this.host.getSettings();
-		if (s.ruler) this.host.updateSettings?.({ rulerAngle: s.rulerAngle === 0 ? 90 : 0 });
+		if (s.ruler) this.host.updateSettings?.({ rulerAngle: 0 });
 		else if (s.setSquare) this.host.updateSettings?.({ setSquareAngle: 0 });
 		else if (s.compass) this.host.updateSettings?.({ compassRadius: 100 });
 	};
@@ -1759,6 +1947,10 @@ export class InkView implements PluginValue {
 	private readonly onGuideCloseDown = (event: PointerEvent): void => {
 		event.preventDefault();
 		event.stopPropagation();
+		this.guideDraft = null;
+		this.guideDrag = null;
+		this.guidePinchStart = null;
+		this.guideTouches.clear();
 		this.host.updateSettings?.({ ruler: false, setSquare: false, compass: false });
 	};
 
@@ -1965,7 +2157,7 @@ export class InkView implements PluginValue {
 		const edge = tool === "pen" && (settings.penShape === "freehand" || settings.penShape === "line")
 			? nearestGuideEdge([x, y], this.guideEdges(), 24) : null;
 		const compass = tool === "pen" && settings.penShape === "freehand" && settings.compass && this.guideOrigin
-			? startCompassDrag([x, y], this.guideOrigin, settings.compassRadius, 22) : null;
+			? startCompassDrag([x, y], this.guideOrigin, this.guideCompassRadius(settings), 22) : null;
 		const shape = edge ? "line" : tool === "pen" ? settings.penShape : "freehand";
 		const geometry: DrawGeometry | null = compass ? { kind: "compass", drag: compass } : shape === "freehand" ? null : {
 			kind: "shape", shape, start: edge ? projectToInfiniteEdge([x, y], edge) : [x, y], edge, end: null,
@@ -3542,16 +3734,54 @@ export class InkView implements PluginValue {
 		this.applyTapToType(e.clientX || tap.x, e.clientY || tap.y, e.target);
 	};
 
+	private textLineBounds(lineNumber: number): { top: number; bottom: number } {
+		const view = this.view;
+		const doc = view.state.doc;
+		const line = doc.line(lineNumber);
+		const sy = view.scaleY || 1;
+		const top = unzoomedLineTop(view, line.from);
+		const vp = view.viewport;
+		if (vp && line.from >= vp.from && line.from <= vp.to && typeof view.domAtPos === "function") {
+			try {
+				const { node } = view.domAtPos(line.from, 1);
+				const el = (node.nodeType === 1 ? (node as Element) : node.parentElement)?.closest?.(".cm-line");
+				if (el && view.contentDOM.contains(el)) {
+					const r = el.getBoundingClientRect();
+					if (r.height > 0 || r.width > 0) {
+						const o = overlayOrigin(view);
+						return { top: (r.top - o.y) / o.sy, bottom: (r.bottom - o.y) / o.sy };
+					}
+				}
+			} catch {
+				/* fall back to heightMap */
+			}
+		}
+		const block = view.lineBlockAt(line.from);
+		let height = (block.bottom - block.top) / sy;
+		if (Array.isArray(block.type)) {
+			const parts = block.type as readonly { top: number; bottom: number; widget?: unknown }[];
+			let textBottom = block.top;
+			for (const p of parts) {
+				if (!p.widget) textBottom = Math.max(textBottom, p.bottom);
+			}
+			if (textBottom > block.top) height = (textBottom - block.top) / sy;
+		}
+		return { top, bottom: top + height };
+	}
+
 	private lineInfoAt(lineNumber: number, svgRect: DOMRect, sx: number): TapLineInfo {
 		const doc = this.view.state.doc;
 		const line = doc.line(lineNumber);
-		const sy = this.view.scaleY || 1;
-		const block = this.view.lineBlockAt(line.from);
-		const top = unzoomedLineTop(this.view, line.from);
-		const height = (block.bottom - block.top) / sy;
-		const endCoords = this.view.coordsAtPos(line.to);
+		const { top, bottom } = this.textLineBounds(lineNumber);
+		const endCoords = typeof this.view.coordsAtPos === "function" ? this.view.coordsAtPos(line.to) : null;
 		const lineEndX = endCoords ? Math.max(0, (endCoords.right - svgRect.left) / sx) : 0;
-		return { top, bottom: top + height, lineTo: line.to, lineEndX };
+		return { top, bottom, lineTo: line.to, lineEndX };
+	}
+
+	private mathInsertionLineAt(lineNumber: number): MathInsertionLine {
+		const line = this.view.state.doc.line(lineNumber);
+		const { top, bottom } = this.textLineBounds(lineNumber);
+		return { number: line.number, from: line.from, to: line.to, text: line.text, top, bottom };
 	}
 
 	private applyTapToType(clientX: number, clientY: number, target: EventTarget | null): void {
@@ -3599,6 +3829,10 @@ export class InkView implements PluginValue {
 		}
 	}
 
+	private readonly onScroll = (): void => {
+		if (this.mathBarEl?.isConnected) this.positionMathBar();
+	};
+
 	private clearMathBuffer(): void {
 		if (this.mathTimer !== null) {
 			window.clearTimeout(this.mathTimer);
@@ -3609,6 +3843,7 @@ export class InkView implements PluginValue {
 	}
 
 	private clearMathBar(): void {
+		this.mathPreviewSeq++;
 		this.pendingMath = null;
 		this.mathBarEl?.remove();
 		this.mathBarEl = null;
@@ -3626,13 +3861,77 @@ export class InkView implements PluginValue {
 		return this.mathBarEl;
 	}
 
+	private activeFormulaBox(): BBox | null {
+		if (this.pendingMath) return this.pendingMath.box;
+		if (this.mathBuffer.length === 0 || !this.path || !this.store.isLoaded(this.path)) return null;
+		const ink = this.store.get(this.path);
+		if (!ink) return null;
+		const ids = new Set(this.mathBuffer);
+		let minX = Infinity;
+		let minY = Infinity;
+		let maxX = -Infinity;
+		let maxY = -Infinity;
+		for (const s of ink.strokes) {
+			if (!ids.has(s.id)) continue;
+			const [ox, top] = this.place(s);
+			const b = shapeOf(s).box;
+			minX = Math.min(minX, b.minX + ox);
+			minY = Math.min(minY, b.minY + top);
+			maxX = Math.max(maxX, b.maxX + ox);
+			maxY = Math.max(maxY, b.maxY + top);
+		}
+		return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null;
+	}
+
+	private positionMathBar(): void {
+		const bar = this.mathBarEl;
+		if (!bar || !bar.isConnected) return;
+		const leaf = bar.parentElement;
+		if (!leaf) return;
+		const header = leaf.querySelector<HTMLElement>(":scope > .view-header");
+		const headerBottom = header && header.offsetHeight > 0 ? header.offsetTop + header.offsetHeight : 0;
+		const leafRect = typeof leaf.getBoundingClientRect === "function" ? leaf.getBoundingClientRect() : null;
+		let inlineTitle: VerticalBand | null = null;
+		const titleEl = leaf.querySelector<HTMLElement>(".inline-title");
+		if (titleEl && leafRect && typeof titleEl.getBoundingClientRect === "function") {
+			const cs = typeof getComputedStyle === "function" ? getComputedStyle(titleEl) : null;
+			if (!cs || (cs.display !== "none" && cs.visibility !== "hidden")) {
+				const tRect = titleEl.getBoundingClientRect();
+				if (tRect.height > 0) {
+					inlineTitle = { top: tRect.top - leafRect.top, bottom: tRect.bottom - leafRect.top };
+				}
+			}
+		}
+		let formulaRect: VerticalBand | null = null;
+		const box = this.activeFormulaBox();
+		if (box && leafRect && typeof this.svg.getBoundingClientRect === "function") {
+			const svgRect = this.svg.getBoundingClientRect();
+			const sy = this.effectiveScaleY();
+			if (svgRect.height > 0 || svgRect.top !== 0) {
+				formulaRect = {
+					top: svgRect.top + box.minY * sy - leafRect.top,
+					bottom: svgRect.top + box.maxY * sy - leafRect.top,
+				};
+			}
+		}
+		const top = planMathBarTop({
+			leafHeight: leaf.clientHeight || 0,
+			barHeight: bar.offsetHeight || 48,
+			headerBottom,
+			inlineTitle,
+			formulaRect,
+		});
+		bar.style.top = `${Math.round(top)}px`;
+	}
+
 	private showMathBufferBar(): void {
 		const bar = this.ensureMathBar();
 		if (!bar) return;
 		bar.empty();
+		const controls = bar.createDiv({ cls: "pl-math-controls" });
 		const count = this.mathBuffer.length;
-		bar.createSpan({ cls: "pl-math-status", text: `Formel (${count} ${count === 1 ? "Strich" : "Striche"})` });
-		const go = bar.createEl("button", { cls: "mod-cta pl-math-btn", text: "→ LaTeX" });
+		controls.createSpan({ cls: "pl-math-status", text: `Formel (${count} ${count === 1 ? "Strich" : "Striche"})` });
+		const go = controls.createEl("button", { cls: "mod-cta pl-math-btn", text: "→ LaTeX" });
 		onTap(go, () => {
 			if (this.mathTimer !== null) {
 				window.clearTimeout(this.mathTimer);
@@ -3640,11 +3939,51 @@ export class InkView implements PluginValue {
 			}
 			void this.flushMathBuffer();
 		});
-		const cancel = bar.createEl("button", { cls: "pl-math-btn", text: "×" });
+		const cancel = controls.createEl("button", { cls: "pl-math-btn", text: "×" });
 		onTap(cancel, () => {
 			this.clearMathBuffer();
 			this.clearMathBar();
 		});
+		this.positionMathBar();
+	}
+
+	private updateMathPreview(previewEl: HTMLElement, rawTex: string): void {
+		const tex = stripLatexDelimiters(rawTex);
+		const seq = ++this.mathPreviewSeq;
+		if (!tex) {
+			previewEl.replaceChildren();
+			previewEl.classList.add("is-empty");
+			this.positionMathBar();
+			return;
+		}
+		previewEl.classList.remove("is-empty");
+		const display = isBlockLatex(tex, this.host.getSettings().mathDelimiters);
+		const renderNow = () => {
+			if (this.destroyed || seq !== this.mathPreviewSeq || !previewEl.isConnected) return;
+			try {
+				if (typeof renderMath === "function") {
+					const mathEl = renderMath(tex, display);
+					previewEl.replaceChildren(mathEl);
+					if (typeof finishRenderMath === "function") void finishRenderMath();
+					this.positionMathBar();
+					return;
+				}
+			} catch {
+				/* Fall back to raw TeX while editing incomplete expressions. */
+			}
+			previewEl.setText(tex);
+			this.positionMathBar();
+		};
+		if (typeof loadMathJax === "function") {
+			void loadMathJax().then(renderNow, () => {
+				if (!this.destroyed && seq === this.mathPreviewSeq && previewEl.isConnected) {
+					previewEl.setText(tex);
+					this.positionMathBar();
+				}
+			});
+		} else {
+			renderNow();
+		}
 	}
 
 	private showMathConfirmBar(pending: { path: string; strokeIds: string[]; rawTex: string; midY: number; box: BBox }, usedVision: boolean): void {
@@ -3657,13 +3996,17 @@ export class InkView implements PluginValue {
 		}
 		this.pendingMath = pending;
 		bar.empty();
-		bar.createSpan({ cls: "pl-math-badge", text: usedVision ? "Gemini LaTeX" : "LaTeX" });
-		const input = bar.createEl("input", {
+		const controls = bar.createDiv({ cls: "pl-math-controls" });
+		controls.createSpan({ cls: "pl-math-badge", text: usedVision ? "Gemini LaTeX" : "LaTeX" });
+		const input = controls.createEl("input", {
 			cls: "pl-math-input",
 			type: "text",
 			value: pending.rawTex,
 			attr: { "aria-label": "Erkannte LaTeX-Formel bearbeiten" },
 		});
+		const preview = bar.createDiv({ cls: "pl-math-preview", attr: { "aria-live": "polite" } });
+		this.updateMathPreview(preview, input.value);
+		input.addEventListener("input", () => this.updateMathPreview(preview, input.value));
 		input.addEventListener("keydown", (e) => {
 			if (e.key === "Enter") {
 				e.preventDefault();
@@ -3673,10 +4016,10 @@ export class InkView implements PluginValue {
 				this.clearMathBar();
 			}
 		});
-		const insertBtn = bar.createEl("button", { cls: "mod-cta pl-math-btn", text: "Einfügen" });
+		const insertBtn = controls.createEl("button", { cls: "mod-cta pl-math-btn", text: "Einfügen" });
 		onTap(insertBtn, () => this.commitPendingMath(input.value));
 		if (this.host.openAssistant) {
-			const geminiBtn = bar.createEl("button", { cls: "pl-math-btn", text: "Gemini" });
+			const geminiBtn = controls.createEl("button", { cls: "pl-math-btn", text: "Gemini" });
 			onTap(geminiBtn, () => {
 				const ink = this.store.get(pending.path);
 				const ids = new Set(pending.strokeIds);
@@ -3684,8 +4027,9 @@ export class InkView implements PluginValue {
 				if (src.length > 0) this.openGeminiForStrokes(src, "Wandle diese handschriftliche Formel in sauberes Obsidian-LaTeX ($...$ / $$...$$) um.");
 			});
 		}
-		const cancelBtn = bar.createEl("button", { cls: "pl-math-btn", text: "Behalten" });
+		const cancelBtn = controls.createEl("button", { cls: "pl-math-btn", text: "Behalten" });
 		onTap(cancelBtn, () => this.clearMathBar());
+		this.positionMathBar();
 	}
 
 	private commitPendingMath(rawTex: string): boolean {
@@ -3704,30 +4048,36 @@ export class InkView implements PluginValue {
 		if (removeIds.length > 0) this.store.removeStrokes(pending.path, removeIds, newId());
 
 		this.applyGeometry(this.readGeometry(this.view));
-		const rect = this.svg.getBoundingClientRect();
-		const sx = this.effectiveScaleX();
 		const doc = this.view.state.doc;
 		const sy = this.view.scaleY || 1;
 		const lineH = (this.view.defaultLineHeight || 24) / sy;
-		const lastLine = this.lineInfoAt(doc.lines, rect, sx);
+		const lastLine = this.mathInsertionLineAt(doc.lines);
 		const midY = pending.midY;
-		const targetLine = midY <= lastLine.bottom + lineH * 0.4
-			? doc.lineAt(this.view.lineBlockAtHeight(Math.max(0, midY) * sy).from)
-			: doc.line(doc.lines);
-		const { prefixNewlines, from } = insertionPosForY(midY, lastLine, lineH, targetLine.to, doc.length);
-		const existingLine = doc.lineAt(from);
-		const leading =
-			prefixNewlines > 0
-				? "\n".repeat(prefixNewlines)
-				: existingLine.text.trim().length > 0 && formatted.startsWith("$$")
-					? "\n"
-					: existingLine.length > 0
-						? " "
-						: "";
-		const insert = `${leading}${formatted}`;
+		const targetLineNum =
+			midY <= lastLine.bottom + lineH * 0.4
+				? doc.lineAt(this.view.lineBlockAtHeight(Math.max(0, midY) * sy).from).number
+				: doc.lines;
+		const lineAtY = targetLineNum === doc.lines ? lastLine : this.mathInsertionLineAt(targetLineNum);
+		const head = this.view.state.selection.main.head;
+		const cursorLineNum = doc.lineAt(head).number;
+		const cursorLine =
+			cursorLineNum === lastLine.number
+				? lastLine
+				: cursorLineNum === lineAtY.number
+					? lineAtY
+					: this.mathInsertionLineAt(cursorLineNum);
+		const plan = planMathInsertion({
+			formatted,
+			docLength: doc.length,
+			lineHeight: lineH,
+			box: pending.box,
+			lastLine,
+			lineAtY,
+			cursor: { head, line: cursorLine, hasFocus: !!this.view.hasFocus },
+		});
 		this.view.dispatch({
-			changes: { from, to: from, insert },
-			selection: { anchor: from + insert.length },
+			changes: { from: plan.from, to: plan.from, insert: plan.insert },
+			selection: { anchor: plan.anchor },
 			userEvent: "input",
 		});
 		new Notice(`LaTeX eingefügt: ${formatted}`, 2500);
@@ -3839,7 +4189,9 @@ export class InkView implements PluginValue {
 		const bar = this.ensureMathBar();
 		if (bar) {
 			bar.empty();
-			bar.createSpan({ cls: "pl-math-status", text: "Formel wird erkannt…" });
+			const controls = bar.createDiv({ cls: "pl-math-controls" });
+			controls.createSpan({ cls: "pl-math-status", text: "Formel wird erkannt…" });
+			this.positionMathBar();
 		}
 		const { tex: rawTex, usedVision } = await recognizeMathStrokes(overlayStrokes, box, {
 			provider: settings.mathProvider,

@@ -8,16 +8,143 @@ import { elementBoxScale, overlayOrigin, unzoomedLineTop } from "../src/textHigh
 import { CharAnchors } from "../src/charAnchorView";
 
 class TestElement extends EventTarget {
-	readonly classList = { add: vi.fn(), remove: vi.fn(), toggle: vi.fn() };
+	readonly classList = { add: vi.fn(), remove: vi.fn(), toggle: vi.fn(), contains: vi.fn(() => false) };
 	readonly style: Record<string, string> = {};
-	readonly append = vi.fn();
-	readonly appendChild = vi.fn();
-	readonly replaceChildren = vi.fn();
-	readonly setAttribute = vi.fn();
-	readonly removeAttribute = vi.fn();
+	readonly attrs: Record<string, string> = {};
+	readonly children: TestElement[] = [];
+	textContent: string | null = null;
+	readonly append = vi.fn((...nodes: TestElement[]) => {
+		this.children.push(...nodes);
+	});
+	readonly appendChild = vi.fn((node: TestElement) => {
+		this.children.push(node);
+		return node;
+	});
+	readonly replaceChildren = vi.fn((...nodes: TestElement[]) => {
+		this.children.length = 0;
+		this.children.push(...nodes);
+	});
+	readonly setAttribute = vi.fn((name: string, value: string) => {
+		this.attrs[name] = value;
+	});
+	readonly removeAttribute = vi.fn((name: string) => {
+		delete this.attrs[name];
+	});
 	readonly setCssProps = vi.fn();
 	readonly remove = vi.fn();
 	readonly getBoundingClientRect = () => ({ left: 0, top: 0, bottom: 100 });
+}
+
+function makeGuideEditor(initialSettings: Partial<PencilSettings> = {}) {
+	let currentSettings: PencilSettings = { ...DEFAULT_SYNCED, ...defaultLocal(true), tool: "pen", doubleTapEraser: false, ...initialSettings };
+	const updateSettings = vi.fn((patch: Partial<PencilSettings>) => {
+		currentSettings = { ...currentSettings, ...patch };
+	});
+	const elements: TestElement[] = [];
+	let pendingMeasure: { read: (v: EditorView) => unknown; write: (v: unknown) => void } | null = null;
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+	vi.stubGlobal("window", { setTimeout, clearTimeout, requestAnimationFrame: vi.fn(() => 1), cancelAnimationFrame: vi.fn() });
+	vi.stubGlobal("getComputedStyle", () => ({
+		paddingLeft: "0",
+		paddingRight: "0",
+		paddingTop: "0",
+		borderLeftWidth: "0",
+		borderTopWidth: "0",
+		borderRightWidth: "0",
+	}));
+	vi.stubGlobal("activeDocument", {
+		createElementNS: () => {
+			const el = new TestElement();
+			elements.push(el);
+			return el;
+		},
+	});
+	const state = EditorState.create({ doc: "Geometry notes" });
+	const scrollDOM = Object.assign(new TestElement(), {
+		scrollLeft: 0,
+		scrollTop: 0,
+		clientWidth: 600,
+		clientHeight: 800,
+		setPointerCapture: vi.fn(),
+		hasPointerCapture: vi.fn(() => true),
+		releasePointerCapture: vi.fn(),
+		getBoundingClientRect: () => ({ left: 0, top: 0, width: 600, height: 800, bottom: 800 }),
+	});
+	const contentDOM = Object.assign(new TestElement(), {
+		clientWidth: 500,
+		offsetWidth: 500,
+		offsetHeight: 800,
+		getBoundingClientRect: () => ({ left: 0, top: 0, width: 500, height: 800, bottom: 800 }),
+	});
+	const view = {
+		scrollDOM,
+		contentDOM,
+		state: {
+			doc: state.doc,
+			selection: state.selection,
+			field: (field: unknown) => (field === undefined ? { file: { extension: "md", path: "Guide.md" } } : undefined),
+		},
+		scaleX: 1,
+		scaleY: 1,
+		documentTop: 0,
+		contentHeight: 800,
+		viewport: { from: 0, to: state.doc.length },
+		lineBlockAt: () => ({ top: 0, bottom: 20 }),
+		lineBlockAtHeight: () => ({ from: 0, top: 0, bottom: 20 }),
+		requestMeasure: vi.fn((spec: { read: (v: EditorView) => unknown; write: (v: unknown) => void }) => {
+			pendingMeasure = spec;
+		}),
+	};
+	const host = {
+		store: { subscribe: vi.fn(), load: () => new Promise(() => {}), isLoaded: () => true, get: emptyInk, allStrokes: () => [], setContentWidth: vi.fn(), addStroke: vi.fn() },
+		getSettings: () => currentSettings,
+		registerInkView: vi.fn(),
+		unregisterInkView: vi.fn(),
+		isRenaming: () => false,
+		showInk: vi.fn(),
+		toggleEraser: vi.fn(),
+		deskSelect: () => null,
+		selectionToolActive: () => false,
+		deskSelectionMade: vi.fn(),
+		exitDeskSelect: vi.fn(),
+		inkSelectionChanged: vi.fn(),
+		penSeen: vi.fn(),
+		updateSettings,
+	};
+	const ink = new InkView(view as unknown as EditorView, host as unknown as InkHost);
+	const flushMeasure = () => {
+		if (!pendingMeasure) return;
+		const m = pendingMeasure;
+		pendingMeasure = null;
+		m.write(m.read(view as unknown as EditorView));
+	};
+	flushMeasure();
+	const findByAttr = (name: string, value: string) => elements.find((el) => el.attrs[name] === value)!;
+	const dispatchOn = (el: TestElement, type: string, pointerId: number, clientX: number, clientY: number, pointerType = "touch") =>
+		el.dispatchEvent(
+			Object.assign(new Event(type, { cancelable: type !== "pointercancel" && type !== "lostpointercapture" }), {
+				pointerId,
+				pointerType,
+				button: 0,
+				buttons: type === "pointerup" || type === "pointercancel" || type === "lostpointercapture" ? 0 : 1,
+				clientX,
+				clientY,
+				pressure: 0.5,
+			}),
+		);
+	return {
+		ink,
+		elements,
+		updateSettings,
+		getSettings: () => currentSettings,
+		flushMeasure,
+		dispatchOn,
+		guideOutline: elements[11],
+		guideLabels: elements[13],
+		guideGrip: findByAttr("aria-label", "Move guide"),
+		guideRotateGrip: findByAttr("aria-label", "Rotate or resize guide"),
+		guideResetBtn: elements[16],
+	};
 }
 
 function makeEditor(settings: Partial<PencilSettings> = {}) {
@@ -617,5 +744,285 @@ describe("free drawing without Ink spaces", () => {
 			changes: { iterChangedRanges: (fn: (a: number, b: number) => void) => fn(0, docA.length) },
 		} as unknown as ViewUpdate);
 		expect(ink.getZoom()).toBe(1);
+	});
+
+	it("keeps .cm-sizer left edge >= .cm-scroller left when zooming in 3 steps to ~152% (issue #11)", () => {
+		const doc = EditorState.create({ doc: "Zeile 1: Dies ist ein längerer Absatz\nZeile 2: Noch eine Zeile" }).doc;
+		const createdDivs: TestElement[] = [];
+		const scrollerLeft = 344;
+		const scrollerClientW = 924;
+		const padL = 32;
+		const padR = 32;
+		const baseSizerW = 700;
+
+		let sizerCss: Record<string, string> = {};
+		const sizer = Object.assign(new TestElement(), {
+			classList: {
+				add: vi.fn(),
+				remove: vi.fn(),
+				toggle: vi.fn(),
+				contains: (c: string) => c === "cm-sizer",
+			},
+			offsetWidth: baseSizerW,
+			offsetHeight: 800,
+			offsetTop: 0,
+			setCssProps: vi.fn((props: Record<string, string>) => {
+				sizerCss = { ...sizerCss, ...props };
+			}),
+		});
+
+		const scrollDOM = Object.assign(new TestElement(), {
+			scrollLeft: 0,
+			scrollTop: 0,
+			clientWidth: scrollerClientW,
+			clientHeight: 800,
+			offsetWidth: 936,
+			offsetHeight: 800,
+			setPointerCapture: vi.fn(),
+			hasPointerCapture: vi.fn(() => true),
+			releasePointerCapture: vi.fn(),
+			getBoundingClientRect: () => ({ left: scrollerLeft, top: 0, width: 936, height: 800, bottom: 800 }),
+			createDiv: vi.fn(() => {
+				const div = Object.assign(new TestElement(), { isConnected: true });
+				createdDivs.push(div);
+				return div;
+			}),
+		});
+
+		const currentZoom = () => {
+			const m = /scale\(([^)]+)\)/.exec(sizerCss.transform ?? "");
+			return m ? Number(m[1]) : 1;
+		};
+		const sizerOffsetLeft = () => {
+			if (sizerCss.marginLeft !== undefined && sizerCss.marginLeft !== "") {
+				return padL + parseFloat(sizerCss.marginLeft);
+			}
+			return (scrollerClientW - baseSizerW) / 2; // 112px at 100%
+		};
+		Object.defineProperty(sizer, "offsetLeft", {
+			get: () => sizerOffsetLeft(),
+		});
+		Object.defineProperty(sizer, "getBoundingClientRect", {
+			value: () => {
+				const z = currentZoom();
+				const left = scrollerLeft + sizerOffsetLeft() - scrollDOM.scrollLeft;
+				return { left, top: -scrollDOM.scrollTop, width: baseSizerW * z, height: 800 * z, bottom: 800 * z - scrollDOM.scrollTop };
+			},
+		});
+
+		const contentDOM = Object.assign(new TestElement(), {
+			parentElement: sizer,
+			clientWidth: baseSizerW,
+			offsetWidth: baseSizerW,
+			offsetHeight: 800,
+			contains: () => false,
+			getBoundingClientRect: () => sizer.getBoundingClientRect(),
+		});
+
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+		vi.stubGlobal("window", { setTimeout, clearTimeout, requestAnimationFrame: vi.fn(() => 1), cancelAnimationFrame: vi.fn() });
+		vi.stubGlobal("getComputedStyle", (el: unknown) => {
+			if (el === scrollDOM) return { paddingLeft: String(padL), paddingRight: String(padR), paddingTop: "0" };
+			return { paddingLeft: "0", paddingRight: "0", paddingTop: "0", borderLeftWidth: "0", borderTopWidth: "0", borderRightWidth: "0" };
+		});
+		vi.stubGlobal("activeDocument", {
+			createElementNS: () => new TestElement(),
+		});
+
+		const view = {
+			scrollDOM,
+			contentDOM,
+			state: {
+				doc,
+				selection: EditorState.create({ doc: doc.toString() }).selection,
+				field: (field: unknown) => (field === undefined ? { file: { extension: "md", path: "Lang-Notiz.md" } } : undefined),
+			},
+			scaleX: 1,
+			scaleY: 1,
+			documentTop: 0,
+			contentHeight: 800,
+			defaultLineHeight: 24,
+			viewport: { from: 0, to: doc.length },
+			lineBlockAt: () => ({ from: 0, top: 0, bottom: 24 }),
+			lineBlockAtHeight: () => ({ from: 0, top: 0, bottom: 24 }),
+			requestMeasure: vi.fn(),
+		};
+		const host = {
+			store: {
+				subscribe: vi.fn(),
+				load: () => new Promise(() => {}),
+				isLoaded: () => true,
+				get: emptyInk,
+				allStrokes: () => [],
+				setContentWidth: vi.fn(),
+			},
+			getSettings: () => ({ ...DEFAULT_SYNCED, ...defaultLocal(true), pageGuide: "A4" as const, tool: "pen" as const }),
+			registerInkView: vi.fn(),
+			penSeen: vi.fn(),
+			deskSelect: () => null,
+			selectionToolActive: () => false,
+		};
+
+		const ink = new InkView(view as unknown as EditorView, host as unknown as InkHost);
+		// Step 1 (115%): still fits inside inner width (805 <= 860), centered without horizontal scroll.
+		ink.zoomIn();
+		expect(scrollDOM.scrollLeft).toBe(0);
+		expect(sizer.getBoundingClientRect().left).toBeGreaterThanOrEqual(scrollerLeft);
+
+		// Steps 2 & 3 (~132% and ~152%): wider than viewport, margin collapses to 0 and left edge stays >= scroller.left.
+		ink.zoomIn();
+		ink.zoomIn();
+		expect(ink.getZoom()).toBeCloseTo(1.52, 3);
+		expect(scrollDOM.scrollLeft).toBe(0);
+		const rect152 = sizer.getBoundingClientRect() as { left: number; top: number; width: number; height: number; bottom: number };
+		expect(rect152.left).toBe(scrollerLeft + padL);
+		expect(rect152.left).toBeGreaterThanOrEqual(scrollerLeft);
+		expect(rect152.width).toBeCloseTo(baseSizerW * 1.52, 1);
+		expect(sizer.classList.toggle).toHaveBeenCalledWith("pl-zoom-target", true);
+		expect(sizerCss.marginLeft).toBe("0px");
+
+		// Spacer allows scrolling across the entire zoomed width (including right print margin).
+		const spacer = createdDivs[0];
+		expect(parseFloat(spacer.style.width)).toBeGreaterThanOrEqual(Math.ceil(padL + baseSizerW * 1.52 + padR));
+
+		// When the user has panned horizontally right, zoomIn/zoomOut anchors the left edge cleanly.
+		scrollDOM.scrollLeft = 150;
+		ink.zoomIn();
+		expect(scrollDOM.scrollLeft).toBeGreaterThan(150);
+		ink.zoomOut();
+		expect(scrollDOM.scrollLeft).toBeCloseTo(150, 1);
+
+		// Ctrl+Wheel zooming around viewport center keeps marginLeft=0 so scrolling back to scrollLeft=0 reaches the left edge.
+		ink.resetZoom();
+		scrollDOM.dispatchEvent(
+			Object.assign(new Event("wheel", { cancelable: true }), {
+				ctrlKey: true,
+				deltaY: -120,
+				clientX: scrollerLeft + scrollerClientW / 2,
+				clientY: 400,
+			}),
+		);
+		expect(ink.getZoom()).toBeGreaterThan(1);
+		scrollDOM.scrollLeft = 0;
+		expect(sizer.getBoundingClientRect().left).toBeGreaterThanOrEqual(scrollerLeft);
+
+		// Resetting to 100% clears zoom styles and restores scrollLeft=0.
+		ink.resetZoom();
+		expect(ink.getZoom()).toBe(1);
+		expect(scrollDOM.scrollLeft).toBe(0);
+		expect(sizerCss.marginLeft).toBe("");
+		expect(sizer.classList.toggle).toHaveBeenLastCalledWith("pl-zoom-target", false);
+		expect(spacer.remove).toHaveBeenCalledOnce();
+	});
+});
+
+describe("geometry guide transient drag and reset", () => {
+	it("keeps ruler rotation transient during pointermove and persists once on pointerup", () => {
+		const { guideRotateGrip, guideLabels, updateSettings, getSettings, dispatchOn } = makeGuideEditor({
+			ruler: true,
+			rulerAngle: 0,
+		});
+		// Guide origin defaults to [250, 180] in a 500x800 view.
+		dispatchOn(guideRotateGrip, "pointerdown", 1, 458, 180, "mouse");
+		dispatchOn(guideRotateGrip, "pointermove", 1, 397, 327, "mouse"); // ~45°
+		dispatchOn(guideRotateGrip, "pointermove", 1, 250, 388, "mouse"); // 90°
+		expect(updateSettings).not.toHaveBeenCalled();
+		expect(getSettings().rulerAngle).toBe(0);
+		expect(guideLabels.children.some((el) => el.textContent === "90°")).toBe(true);
+
+		dispatchOn(guideRotateGrip, "pointerup", 1, 250, 388, "mouse");
+		dispatchOn(guideRotateGrip, "lostpointercapture", 1, 250, 388, "mouse");
+		expect(updateSettings).toHaveBeenCalledTimes(1);
+		expect(updateSettings).toHaveBeenCalledWith({ rulerAngle: 90 });
+		expect(getSettings().rulerAngle).toBe(90);
+	});
+
+	it("persists set square rotation once on pointercancel and ignores subsequent lostpointercapture", () => {
+		const { guideRotateGrip, guideLabels, updateSettings, dispatchOn } = makeGuideEditor({
+			setSquare: true,
+			setSquareAngle: 0,
+		});
+		dispatchOn(guideRotateGrip, "pointerdown", 2, 430, 180, "touch");
+		dispatchOn(guideRotateGrip, "pointermove", 2, 377, 307, "touch"); // ~45°
+		expect(updateSettings).not.toHaveBeenCalled();
+		expect(guideLabels.children.some((el) => el.textContent === "45°")).toBe(true);
+
+		dispatchOn(guideRotateGrip, "pointercancel", 2, 377, 307, "touch");
+		dispatchOn(guideRotateGrip, "lostpointercapture", 2, 377, 307, "touch");
+		expect(updateSettings).toHaveBeenCalledTimes(1);
+		expect(updateSettings).toHaveBeenCalledWith({ setSquareAngle: 45 });
+	});
+
+	it("keeps compass radius transient during pointermove and persists once on pointerup", () => {
+		const { guideRotateGrip, guideLabels, updateSettings, getSettings, dispatchOn } = makeGuideEditor({
+			compass: true,
+			compassRadius: 100,
+		});
+		dispatchOn(guideRotateGrip, "pointerdown", 3, 350, 180, "mouse");
+		dispatchOn(guideRotateGrip, "pointermove", 3, 390, 180, "mouse"); // r = 140
+		dispatchOn(guideRotateGrip, "pointermove", 3, 410, 180, "mouse"); // r = 160
+		expect(updateSettings).not.toHaveBeenCalled();
+		expect(getSettings().compassRadius).toBe(100);
+		expect(guideLabels.children.some((el) => el.textContent === "r = 4.2 cm")).toBe(true);
+
+		dispatchOn(guideRotateGrip, "pointerup", 3, 410, 180, "mouse");
+		expect(updateSettings).toHaveBeenCalledTimes(1);
+		expect(updateSettings).toHaveBeenCalledWith({ compassRadius: 160 });
+	});
+
+	it("keeps two-finger pinch rotation transient during pointermove and persists once when pinch ends", () => {
+		const { guideOutline, guideLabels, updateSettings, dispatchOn } = makeGuideEditor({
+			ruler: true,
+			rulerAngle: 0,
+		});
+		dispatchOn(guideOutline, "pointerdown", 10, 210, 180, "touch");
+		dispatchOn(guideOutline, "pointerdown", 11, 290, 180, "touch");
+		dispatchOn(guideOutline, "pointermove", 10, 250, 140, "touch");
+		dispatchOn(guideOutline, "pointermove", 11, 250, 220, "touch"); // rotated +90°
+		expect(updateSettings).not.toHaveBeenCalled();
+		expect(guideLabels.children.some((el) => el.textContent === "90°")).toBe(true);
+
+		dispatchOn(guideOutline, "pointerup", 10, 250, 140, "touch");
+		dispatchOn(guideOutline, "pointerup", 11, 250, 220, "touch");
+		expect(updateSettings).toHaveBeenCalledTimes(1);
+		expect(updateSettings).toHaveBeenCalledWith({ rulerAngle: 90 });
+	});
+
+	it("keeps two-finger compass pinch-resize transient during pointermove and persists once on pointercancel", () => {
+		const { guideOutline, guideLabels, updateSettings, dispatchOn } = makeGuideEditor({
+			compass: true,
+			compassRadius: 100,
+		});
+		dispatchOn(guideOutline, "pointerdown", 10, 200, 180, "touch");
+		dispatchOn(guideOutline, "pointerdown", 11, 300, 180, "touch"); // dist = 100
+		dispatchOn(guideOutline, "pointermove", 10, 175, 180, "touch");
+		dispatchOn(guideOutline, "pointermove", 11, 325, 180, "touch"); // dist = 150 -> r = 150
+		expect(updateSettings).not.toHaveBeenCalled();
+		expect(guideLabels.children.some((el) => el.textContent === "r = 4.0 cm")).toBe(true);
+
+		dispatchOn(guideOutline, "pointercancel", 10, 175, 180, "touch");
+		dispatchOn(guideOutline, "pointerup", 11, 325, 180, "touch");
+		expect(updateSettings).toHaveBeenCalledTimes(1);
+		expect(updateSettings).toHaveBeenCalledWith({ compassRadius: 150 });
+	});
+
+	it("resets the ruler angle to 0° when clicking the 0° button even if already at 0°", () => {
+		const { guideResetBtn, updateSettings, getSettings, dispatchOn } = makeGuideEditor({
+			ruler: true,
+			rulerAngle: 0,
+		});
+		dispatchOn(guideResetBtn, "pointerdown", 1, 200, 226, "touch");
+		expect(updateSettings).toHaveBeenCalledWith({ rulerAngle: 0 });
+		expect(getSettings().rulerAngle).toBe(0);
+	});
+
+	it("resets a rotated ruler angle back to 0° when clicking the 0° button", () => {
+		const { guideResetBtn, updateSettings, getSettings, dispatchOn } = makeGuideEditor({
+			ruler: true,
+			rulerAngle: 45,
+		});
+		dispatchOn(guideResetBtn, "pointerdown", 1, 200, 226, "touch");
+		expect(updateSettings).toHaveBeenCalledWith({ rulerAngle: 0 });
+		expect(getSettings().rulerAngle).toBe(0);
 	});
 });

@@ -12,9 +12,9 @@
  *   inside it), so switching tools never resizes or moves the bar.
  * - Grip (Stage M, `grip.ts`): tap = collapse / expand (no separate button any more), drag = move,
  *   long-press (touch/pen, 500 ms) or right-click = snap-position menu (`floating.ts SNAP_PRESETS`).
- * - Collapsed (A3, Stage M): grip + undo/redo + tools — no presets/colors/⋯. Tapping the active
+ * - Collapsed (A3, Stage M): grip + undo/redo + tools + ⋯ — no presets/colors. Tapping the active
  *   tool opens its popover, which then also hosts the bar's options area (presets/widths + colors),
- *   so nothing is lost by collapsing.
+ *   so nothing is lost by collapsing, and ⋯ keeps view actions (Zoom, Page guides, PDF export) reachable.
  * - Tool popovers (Stage E): the first tap on a tool selects it; a tap on the active tool opens its
  *   settings popover (eraser, pen, highlighter, lasso). Popovers open toward the side of the leaf
  *   with more room (`popoverSide`) and are clamped inside it.
@@ -22,8 +22,9 @@
  *   cancelled and stopped (grip + document capture) so Obsidian mobile's swipe gestures (sidebars,
  *   pull-down) never see them. Elsewhere gestures are untouched.
  * - Pencil (A3): buttons activate on pen pointerup (`tap.ts`) — the Pencil gets no reliable `click`.
- * - Slim desktop variant (Stage F): on desktop with "Mouse draws" off the bar shows only
- *   Undo, Redo, Select, Show/Hide ink and ⋯ (`is-slim`: the drawing tools and options are hidden).
+ * - Slim desktop variant (Stage F): on desktop with "Mouse draws" off the bar shows
+ *   Undo, Redo, Draw with mouse, AI, Select, Show/Hide ink and ⋯ (`is-slim`: the full drawing
+ *   tools and options are hidden). Clicking Draw with mouse enables mouse drawing in one click;
  *   Select is a session toggle: first tap turns it on, a tap on the active Select opens its popover
  *   (rectangle / freeform, filter, "Done"). Same fixed size, drag, orientation and collapse.
  * - Visibility is per device (plugin settings); hidden in Reading view (CSS).
@@ -34,6 +35,7 @@
 import { MarkdownView, setIcon, setTooltip } from "obsidian";
 import { cssColor } from "./inkView";
 import {
+	Bounds,
 	Orientation,
 	Rect,
 	SNAP_PRESETS,
@@ -45,6 +47,9 @@ import {
 	placePopover,
 	popoverSide,
 	snapPreset,
+	statusBarInset,
+	stripScrollState,
+	stripWheelDelta,
 	toFloatPos,
 } from "./floating";
 import { GRIP_LONG_PRESS_MS, GripPress } from "./grip";
@@ -166,20 +171,25 @@ export class InkToolbar {
 	private readonly aiBtn: HTMLElement;
 	/** Stage M: the separator after the options area (where `optionsEl` returns from a popover). */
 	private readonly optionsEndSep: HTMLElement;
-	/** [Stage F] slim desktop variant: Select tool and Show/Hide ink buttons. */
+	/** [Stage F] slim desktop variant: Draw with mouse, Select tool, Show/Hide ink, and desktop Mouse draws toggle. */
+	private readonly mouseDrawBtn: HTMLElement;
 	private readonly selectBtn: HTMLElement;
 	private readonly eyeBtn: HTMLElement;
+	private readonly mouseBtn: HTMLElement;
 	private shownEye: boolean | null = null;
 	private readonly optionsEl: HTMLElement;
 	private optionsKind: OptionsKind | null = null;
 	/** Preset/width buttons and color buttons of the current options, keyed by value. */
 	private readonly variantBtns = new Map<string, { btn: HTMLElement; sample: SVGPathElement }>();
 	private readonly colorBtns = new Map<string, HTMLElement>();
+	private stripWrap: HTMLElement | null = null;
 	private strip: HTMLElement | null = null;
 	private caption: HTMLElement | null = null;
 	private popover: HTMLElement | null = null;
 	private popoverKind: PopoverKind | null = null;
+	private readonly outsideGuard: OutsideDismissGuard;
 	private readonly resizeObs: ResizeObserver | null = null;
+	private observedStatusBar: HTMLElement | null = null;
 	private drag: DragState | null = null;
 	private longPressTimer = 0;
 	private layoutRaf = 0;
@@ -194,6 +204,7 @@ export class InkToolbar {
 		this.leafEl = view.containerEl;
 		this.leafEl.addClass("pl-has-float");
 		this.el = this.leafEl.createDiv({ cls: "ink-pages-toolbar" });
+		this.outsideGuard = new OutsideDismissGuard(this.el.ownerDocument);
 
 		// Keep editor focus/cursor: a press anywhere on the toolbar or its popover never moves focus.
 		const keepFocus = (e: Event) => e.preventDefault();
@@ -232,6 +243,12 @@ export class InkToolbar {
 		this.barEl.createDiv({ cls: "pl-sep" });
 
 		const tools = this.barEl.createDiv({ cls: "pl-group pl-tools" });
+		this.mouseDrawBtn = this.button(tools, "pen-line", "Draw with mouse (show pen & drawing tools)", () => {
+			this.closePopover();
+			this.host.updateSettings({ mouseDraws: true, tool: "pen" });
+		});
+		this.mouseDrawBtn.addClasses(["pl-tool", "pl-slim-only"]);
+		this.mouseDrawBtn.dataset.tool = "mouse-draw";
 		for (const t of ["pen", "eraser", "highlighter", "lasso"] as const) this.toolButton(tools, t);
 		this.rulerBtn = this.button(tools, "ruler", "Lineal / Geodreieck / Zirkel (erneut tippen für Optionen)", () => {
 			const s = this.host.getSettings();
@@ -279,14 +296,19 @@ export class InkToolbar {
 		this.barEl.createDiv({ cls: "pl-sep pl-exp pl-full-only" });
 		this.optionsEl = this.barEl.createDiv({ cls: "pl-options pl-exp pl-full-only" });
 
-		// Hidden when collapsed: the end group then holds only expanded-only buttons.
-		this.optionsEndSep = this.barEl.createDiv({ cls: "pl-sep pl-exp" });
-		const end = this.barEl.createDiv({ cls: "pl-group pl-exp" });
+		// End group: ⋯ stays visible when collapsed; slim-only Hide ink and full-only Mouse draws collapse into ⋯.
+		this.optionsEndSep = this.barEl.createDiv({ cls: "pl-sep" });
+		const end = this.barEl.createDiv({ cls: "pl-group" });
 		// [Stage F] Show/Hide ink directly on the slim bar.
 		this.eyeBtn = this.button(end, "eye", "Hide ink", () => this.host.updateSettings({ inkVisible: !this.host.getSettings().inkVisible }));
 		this.eyeBtn.addClasses(["pl-exp", "pl-slim-only"]);
+		// Desktop full bar: one-click toggle to switch Mouse draws on/off (back to text cursor).
+		this.mouseBtn = this.button(end, "mouse-pointer-2", "Mouse draws", () => {
+			this.closePopover();
+			this.host.updateSettings({ mouseDraws: !this.host.getSettings().mouseDraws });
+		});
+		this.mouseBtn.addClasses(["pl-exp", "pl-full-only"]);
 		this.moreBtn = this.button(end, "more-horizontal", "More", () => this.togglePopover("more", this.moreBtn));
-		this.moreBtn.addClass("pl-exp");
 		for (const b of this.toolBtns.values()) b.addClass("pl-full-only");
 
 		if (typeof ResizeObserver !== "undefined") {
@@ -302,12 +324,21 @@ export class InkToolbar {
 		this.el.toggleClass("is-hidden", !s.toolbarVisible);
 		if (!s.toolbarVisible) this.closePopover();
 		this.el.toggleClass("is-collapsed", s.toolbarCollapsed);
-		if (s.toolbarCollapsed && this.popoverKind === "more") this.closePopover();
 		this.grip.setAttribute("aria-expanded", String(!s.toolbarCollapsed));
-		// [Stage F] slim desktop variant (Mouse draws off): Undo, Redo, Select, Show/Hide ink, ⋯.
+		// [Stage F] slim desktop variant (Mouse draws off): Undo, Redo, Draw with mouse, AI, Select, Show/Hide ink, ⋯.
 		const slim = this.host.isSlim();
 		const selecting = this.host.isDeskSelecting();
 		this.el.toggleClass("is-slim", slim);
+		this.mouseDrawBtn.toggleClass("is-hidden", !this.host.showMouseToggle);
+		this.mouseBtn.toggleClass("is-hidden", !this.host.showMouseToggle);
+		this.mouseBtn.toggleClass("is-active", s.mouseDraws);
+		const mouseLabel = s.mouseDraws
+			? "Mouse draws: on (click to return to text cursor)"
+			: "Mouse draws: off (click to draw with mouse)";
+		if (this.mouseBtn.getAttribute("aria-label") !== mouseLabel) {
+			this.mouseBtn.setAttribute("aria-label", mouseLabel);
+			setTooltip(this.mouseBtn, mouseLabel, { placement: "top" });
+		}
 		if (this.popoverKind === "select" && !selecting) this.closePopover();
 		if (this.popoverKind === "geometry" && slim) this.closePopover();
 		if (this.popoverKind === "ruler" && slim) this.closePopover();
@@ -365,6 +396,7 @@ export class InkToolbar {
 		this.clearLongPress();
 		this.endDragGuards();
 		this.closePopover();
+		this.outsideGuard.clear();
 		this.el.remove();
 		if (!this.leafEl.querySelector(":scope > .ink-pages-toolbar")) this.leafEl.removeClass("pl-has-float");
 	}
@@ -386,11 +418,30 @@ export class InkToolbar {
 	// Placement (floating, draggable, clamped inside the leaf's content area)
 	// -------------------------------------------------------------------------------------------
 
-	/** The area the bar may occupy (leaf below its view header), relative to the leaf. */
+	/** Bounds of Obsidian's `.status-bar` in this window (or null when absent/hidden). */
+	private statusBarBounds(): Bounds | null {
+		const sb = this.leafEl.ownerDocument.querySelector<HTMLElement>(".status-bar");
+		if (!sb) return null;
+		if (sb !== this.observedStatusBar) {
+			this.observedStatusBar = sb;
+			this.resizeObs?.observe(sb);
+		}
+		const style = this.leafEl.ownerDocument.defaultView?.getComputedStyle(sb);
+		if (style && (style.display === "none" || style.visibility === "hidden")) return null;
+		const r = sb.getBoundingClientRect();
+		return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+	}
+
+	/** The area the bar may occupy (leaf below its view header and clear of the status bar), relative to the leaf. */
 	private area(): { top: number; size: Size } {
 		const header = this.leafEl.querySelector<HTMLElement>(":scope > .view-header");
 		const top = header ? header.offsetTop + header.offsetHeight : 0;
-		return { top, size: { w: this.leafEl.clientWidth, h: Math.max(0, this.leafEl.clientHeight - top) } };
+		const leafRect = this.leafEl.getBoundingClientRect();
+		const bottomInset = statusBarInset(
+			{ left: leafRect.left, top: leafRect.top, right: leafRect.right, bottom: leafRect.bottom },
+			this.statusBarBounds(),
+		);
+		return { top, size: { w: this.leafEl.clientWidth, h: Math.max(0, this.leafEl.clientHeight - top - bottomInset) } };
 	}
 
 	private barSize(): Size {
@@ -418,6 +469,7 @@ export class InkToolbar {
 		const { top, size } = this.area();
 		if (size.w === 0 || this.el.offsetWidth === 0) return; // not rendered (hidden leaf / reading view)
 		this.applyMaxSize(size);
+		this.updateStripScroll();
 		const p = placeFloating(size, this.barSize(), this.host.getSettings().toolbarPos);
 		this.setPos(p.left, top + p.top);
 		if (this.popover) this.placePopoverEl(this.popover);
@@ -488,6 +540,7 @@ export class InkToolbar {
 				if (this.applyOrientation(edge)) {
 					// The bar changed shape: keep the grip under the pointer and continue from there.
 					this.applyMaxSize(size);
+					this.updateStripScroll();
 					const g = this.grip.getBoundingClientRect();
 					const r = this.el.getBoundingClientRect();
 					const gx = g.left + g.width / 2 - r.left;
@@ -571,6 +624,7 @@ export class InkToolbar {
 			this.optionsEl.empty();
 			this.variantBtns.clear();
 			this.colorBtns.clear();
+			this.stripWrap = null;
 			this.strip = null;
 			this.caption = null;
 			if (kind === "pen") {
@@ -653,20 +707,33 @@ export class InkToolbar {
 	}
 
 	private buildStrip(colors: readonly PaletteColor[], select: (c: string) => void): void {
-		const strip = this.optionsEl.createDiv({ cls: "pl-strip" });
-		strip.toggleClass("is-scrollable", colors.length > 4);
+		const wrap = this.optionsEl.createDiv({ cls: "pl-strip-wrap" });
+		const prevBtn = this.button(wrap, "chevron-left", "Scroll colors back", () => this.scrollStrip(-1));
+		prevBtn.addClasses(["pl-strip-nav", "pl-strip-prev"]);
+		const strip = wrap.createDiv({ cls: "pl-strip" });
 		const vertical = () => this.shownOrientation === "vertical";
 		// Desktop convenience: the wheel scrolls the strip along its axis.
 		strip.addEventListener(
 			"wheel",
 			(e) => {
-				if (vertical()) return; // native vertical scrolling
-				if (strip.scrollWidth <= strip.clientWidth || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-				e.preventDefault();
-				strip.scrollLeft += e.deltaY;
+				const isVert = vertical();
+				const total = isVert ? strip.scrollHeight : strip.scrollWidth;
+				const client = isVert ? strip.clientHeight : strip.clientWidth;
+				const delta = stripWheelDelta(e.deltaX, e.deltaY, e.deltaMode, client, isVert);
+				if (!delta || total <= client) return;
+				if (!isVert) {
+					e.preventDefault();
+					strip.scrollLeft += delta;
+					this.updateStripScroll();
+				} else if (e.deltaMode !== 0) {
+					e.preventDefault();
+					strip.scrollTop += delta;
+					this.updateStripScroll();
+				}
 			},
 			{ passive: false },
 		);
+		strip.addEventListener("scroll", () => this.updateStripScroll(), { passive: true });
 		// The Pencil can't pan the strip natively (its touches are cancelled): scroll it by hand.
 		let pan: { id: number; x: number; y: number; left: number; top: number; active: boolean } | null = null;
 		strip.addEventListener("pointerdown", (e) => {
@@ -692,7 +759,43 @@ export class InkToolbar {
 			b.createSpan({ cls: "pl-color-dot" }).style.background = cssColor(c.value);
 			this.colorBtns.set(c.value, b);
 		}
+		const nextBtn = this.button(wrap, "chevron-right", "Scroll colors forward", () => this.scrollStrip(1));
+		nextBtn.addClasses(["pl-strip-nav", "pl-strip-next"]);
+		this.stripWrap = wrap;
 		this.strip = strip;
+	}
+
+	private scrollStrip(dir: -1 | 1): void {
+		const strip = this.strip;
+		if (!strip) return;
+		const isVert = this.shownOrientation === "vertical";
+		const client = isVert ? strip.clientHeight : strip.clientWidth;
+		const step = Math.max(32, Math.floor(client * 0.75));
+		if (typeof strip.scrollBy === "function") {
+			strip.scrollBy({ left: isVert ? 0 : dir * step, top: isVert ? dir * step : 0, behavior: "smooth" });
+		} else if (isVert) {
+			strip.scrollTop += dir * step;
+		} else {
+			strip.scrollLeft += dir * step;
+		}
+		this.updateStripScroll();
+	}
+
+	/** Show scroll arrows / edge fades only for sides of `.pl-strip` that currently overflow. */
+	private updateStripScroll(): void {
+		const strip = this.strip;
+		const wrap = this.stripWrap;
+		if (!strip || !wrap) return;
+		const isVert = this.shownOrientation === "vertical";
+		const { canPrev, canNext } = stripScrollState(
+			isVert ? strip.scrollTop : strip.scrollLeft,
+			isVert ? strip.clientHeight : strip.clientWidth,
+			isVert ? strip.scrollHeight : strip.scrollWidth,
+		);
+		wrap.toggleClass("can-scroll-prev", canPrev);
+		wrap.toggleClass("can-scroll-next", canNext);
+		strip.toggleClass("is-scrollable", canNext);
+		strip.toggleClass("is-scrollable-prev", canPrev);
 	}
 
 	/** Scroll the strip (not the page) so the selected color is visible. */
@@ -704,12 +807,14 @@ export class InkToolbar {
 		if (this.shownOrientation === "vertical") {
 			const top = active.offsetTop - strip.offsetTop;
 			if (top + active.offsetHeight > strip.scrollTop + strip.clientHeight || top < strip.scrollTop) strip.scrollTop = top;
+			this.updateStripScroll();
 			return;
 		}
 		const left = active.offsetLeft - strip.offsetLeft;
 		if (left + active.offsetWidth > strip.scrollLeft + strip.clientWidth || left < strip.scrollLeft) {
 			strip.scrollLeft = left;
 		}
+		this.updateStripScroll();
 	}
 
 	// -------------------------------------------------------------------------------------------
@@ -781,10 +886,11 @@ export class InkToolbar {
 		this.el.ownerDocument.removeEventListener("pointerdown", this.onOutside, true);
 	}
 
-	/** Pen, finger or mouse press outside the toolbar closes the popover (and still acts normally). */
+	/** Pen, finger or mouse press outside the toolbar closes the popover and consumes that interaction. */
 	private readonly onOutside = (e: PointerEvent): void => {
 		if ((e.target as Node | null)?.instanceOf(Node) && this.el.contains(e.target as Node)) return;
 		this.closePopover();
+		this.outsideGuard.consume(e);
 	};
 
 	/**
@@ -831,6 +937,9 @@ export class InkToolbar {
 				this.menuItem(el, s.inkVisible ? "eye-off" : "eye", s.inkVisible ? "Hide ink" : "Show ink", false, () =>
 					set({ inkVisible: !s.inkVisible }),
 				);
+				if (this.host.showMouseToggle) {
+					this.menuItem(el, "mouse-pointer-2", "Mouse draws", s.mouseDraws, () => set({ mouseDraws: !s.mouseDraws }));
+				}
 				// [Stage D]
 				this.menuItem(el, "file-down", "Include ink in PDF export", s.includeInkInPdf, () => set({ includeInkInPdf: !s.includeInkInPdf }));
 				// [Stage H] one-shot exports: the toggle above stays the default for Obsidian's own export.
@@ -842,9 +951,6 @@ export class InkToolbar {
 					this.menuItem(el, other === "document" ? "file-type" : "palette", styleExportLabel(other), false, () =>
 						this.host.exportPdf(this.view, { style: other }),
 					);
-				}
-				if (this.host.showMouseToggle) {
-					this.menuItem(el, "mouse-pointer-2", "Mouse draws", s.mouseDraws, () => set({ mouseDraws: !s.mouseDraws }));
 				}
 				if (s.toolbarPos || s.toolbarEdge !== "bottom") {
 					this.menuItem(el, "move-down", "Move toolbar to bottom center", false, () =>
@@ -1257,4 +1363,87 @@ const DRAG_GUARDED = ["touchstart", "touchmove", "touchend", "touchcancel"] as c
 function stopTouch(e: Event): void {
 	if (e.cancelable) e.preventDefault();
 	e.stopPropagation();
+}
+
+const DISMISS_COMPAT_EVENTS = ["mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu"] as const;
+const DISMISS_SUPPRESS_MS = 400;
+
+/**
+ * Consumes the remainder of a pointer interaction that dismissed a toolbar popover so it cannot
+ * draw an ink dot, move the editor caret, or fire a stray click underneath. Finger touch events
+ * remain unblocked so native scrolling still works immediately.
+ */
+class OutsideDismissGuard {
+	private activePointerId: number | null = null;
+	private armedEvent: PointerEvent | null = null;
+	private armed = false;
+	private timer = 0;
+
+	constructor(private readonly doc: Document) {}
+
+	consume(e: PointerEvent): void {
+		this.clear();
+		if (e.cancelable) e.preventDefault();
+		e.stopPropagation();
+		this.activePointerId = e.pointerId;
+		this.armedEvent = e;
+		this.armed = true;
+		this.doc.addEventListener("pointerdown", this.onPointerDown, true);
+		this.doc.addEventListener("pointermove", this.onPointerMove, true);
+		this.doc.addEventListener("pointerup", this.onPointerEnd, true);
+		this.doc.addEventListener("pointercancel", this.onPointerEnd, true);
+		for (const t of DISMISS_COMPAT_EVENTS) {
+			this.doc.addEventListener(t, this.onCompat, { capture: true, passive: false });
+		}
+	}
+
+	clear(): void {
+		if (this.timer) {
+			window.clearTimeout(this.timer);
+			this.timer = 0;
+		}
+		if (!this.armed) return;
+		this.armed = false;
+		this.activePointerId = null;
+		this.armedEvent = null;
+		this.doc.removeEventListener("pointerdown", this.onPointerDown, true);
+		this.doc.removeEventListener("pointermove", this.onPointerMove, true);
+		this.doc.removeEventListener("pointerup", this.onPointerEnd, true);
+		this.doc.removeEventListener("pointercancel", this.onPointerEnd, true);
+		for (const t of DISMISS_COMPAT_EVENTS) {
+			this.doc.removeEventListener(t, this.onCompat, true);
+		}
+	}
+
+	private readonly onPointerDown = (e: PointerEvent): void => {
+		if (e === this.armedEvent) return;
+		this.clear();
+	};
+
+	private readonly onPointerMove = (e: PointerEvent): void => {
+		if (this.activePointerId === null || e.pointerId !== this.activePointerId) return;
+		if (e.cancelable) e.preventDefault();
+		e.stopPropagation();
+	};
+
+	private readonly onPointerEnd = (e: PointerEvent): void => {
+		if (this.activePointerId === null || e.pointerId !== this.activePointerId) return;
+		if (e.cancelable) e.preventDefault();
+		e.stopPropagation();
+		if (e.type === "pointercancel") {
+			this.clear();
+			return;
+		}
+		this.activePointerId = null;
+		if (this.timer) window.clearTimeout(this.timer);
+		this.timer = window.setTimeout(() => this.clear(), DISMISS_SUPPRESS_MS);
+	};
+
+	private readonly onCompat = (e: Event): void => {
+		if (e.cancelable) e.preventDefault();
+		e.stopPropagation();
+		if (this.activePointerId === null && (e.type === "click" || e.type === "auxclick" || e.type === "contextmenu")) {
+			this.clear();
+		}
+	};
 }

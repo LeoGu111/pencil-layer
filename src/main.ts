@@ -37,6 +37,7 @@ import {
 	sanitizeFolder,
 	localOnly,
 	needsLocalMigration,
+	resolveGeminiApiKey,
 	sanitizeHoldMs,
 	sanitizeLocal,
 	sanitizeSynced,
@@ -287,7 +288,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		new GeminiAssistantModal(
 			this.app,
 			{
-				getApiKey: () => this.settings.geminiApiKey || this.settings.mathApiKey,
+				getApiKey: () => resolveGeminiApiKey(this.settings),
 				setApiKey: (key) => this.updateSettings({ geminiApiKey: key }),
 				getModel: () => this.settings.geminiModel,
 				setModel: (model) => this.updateSettings({ geminiModel: model }),
@@ -365,7 +366,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 
 	/**
 	 * Desktop with "Mouse draws" off and no pen seen on this device: the slim toolbar (Undo, Redo,
-	 * Select, Show/Hide ink, ⋯). With a pen (Surface Pen, Wacom, …) the full drawing toolbar shows.
+	 * Draw with mouse, AI, Select, Show/Hide ink, ⋯). With a pen (Surface Pen, Wacom, …) the full drawing toolbar shows.
 	 */
 	isSlim(): boolean {
 		return !Platform.isMobile && !this.settings.mouseDraws && !this.settings.penDevice;
@@ -771,7 +772,7 @@ class PencilSettingTab extends PluginSettingTab {
 		const s = this.plugin.getSettings();
 		new Setting(containerEl)
 			.setName("Show ink toolbar on this device")
-			.setDesc("Floating toolbar over the note (drag it by its grip, tap the grip to collapse or expand, hold or right-click it to snap to a preset position). Stored per device (default: shown). On desktop without \"Mouse draws\" it is the slim toolbar: Undo, Redo, Select, Show/Hide ink.")
+			.setDesc("Floating toolbar over the note (drag it by its grip, tap the grip to collapse or expand, hold or right-click it to snap to a preset position). Stored per device (default: shown). On desktop without \"Mouse draws\" it is the slim toolbar: Undo, Redo, Draw with mouse, Select, Show/Hide ink, More.")
 			.addToggle((t) => t.setValue(s.toolbarVisible).onChange((v) => this.plugin.updateSettings({ toolbarVisible: v })));
 		new Setting(containerEl)
 			.setName("Show ink")
@@ -779,7 +780,7 @@ class PencilSettingTab extends PluginSettingTab {
 		// [Stage D]
 		new Setting(containerEl)
 			.setName("Include ink in PDF export (this device)")
-			.setDesc("Draw the ink in Obsidian's \"Export to PDF\". The commands \"Export to PDF with ink\" / \"without ink\" set this and start the export.")
+			.setDesc("Draw the ink in Obsidian's \"Export to PDF\". The one-off commands \"Export to PDF with ink\" / \"without ink\" leave this setting unchanged.")
 			.addToggle((t) => t.setValue(s.includeInkInPdf).onChange((v) => this.plugin.updateSettings({ includeInkInPdf: v })));
 		new Setting(containerEl)
 			.setName("Page boundary guides (A4 / A3)")
