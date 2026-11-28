@@ -1,0 +1,55 @@
+# Repository-wide defaults for paseo-playbooks in pencil-layer (Ink Pages).
+# Primary provider: Antigravity (Gemini 4 Neon / Gemini 3.8 Flash) with automatic failover to Codex.
+
+tiers:
+  fast:
+    - { provider: antigravity, model: gemini-3.8-flash, mode: full-access, thinking: medium }
+    - { provider: antigravity, model: gemini-4-neon, mode: full-access, thinking: medium }
+    - { provider: codex, model: gpt-6.2-sol, mode: full-access, thinking: medium }
+  worker:
+    - { provider: antigravity, model: gemini-4-neon, mode: full-access, thinking: high }
+    - { provider: codex, model: gpt-6.2-sol, mode: full-access, thinking: high }
+  reviewer:
+    - { provider: antigravity, model: gemini-4-neon, mode: full-access, thinking: high }
+    - { provider: codex, model: gpt-6.2-astra, mode: full-access, thinking: high }
+
+providers:
+  exhausted_for: 1h
+  on_exhausted: wait
+  max_wait: 6h
+  fallback: [codex/gpt-6.2-sol]
+  usage: { check: true, threshold: 100 }
+
+agent:
+  tier: worker
+
+manager:
+  tier: worker
+  lifecycle: none
+  compact: { above_tokens: 150000 }
+
+permissions:
+  on_request: authorize
+
+isolation:
+  mode: worktree
+  base: main
+
+workspace:
+  archive: on_end
+  keep_failed: true
+  archive_with_run: true
+  archive_after: 6h
+
+role:
+  silence: 20m
+  archive_agents: true
+
+timeout: 1h
+
+agent_rules:
+  - "Work strictly inside your assigned worktree path; never modify files in the main repository checkout."
+  - "Use simple, separate shell commands; prefer file editing tools over chained shell text replacements."
+  - "Stage files explicitly with `git add <path>`; never run `git add -A`, `git add .`, or `git commit -a`."
+  - "Use Conventional Commits with a scope (for example `fix(zoom): ...` or `feat(toolbar): ...`)."
+  - "Always run `npm test`, `npm run lint`, and `npm run build` before pushing or approving a pull request."

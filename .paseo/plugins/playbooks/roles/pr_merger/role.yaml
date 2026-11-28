@@ -1,0 +1,4 @@
+title: PR Merger
+readonly: false
+agent:
+  tier: worker

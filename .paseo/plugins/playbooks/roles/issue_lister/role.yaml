@@ -1,0 +1,4 @@
+title: Issue Lister
+readonly: true
+agent:
+  tier: fast

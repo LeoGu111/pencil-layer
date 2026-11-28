@@ -1,0 +1,4 @@
+title: Issue Implementer
+readonly: false
+agent:
+  tier: worker

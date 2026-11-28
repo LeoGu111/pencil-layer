@@ -1,0 +1,149 @@
+title: Issue to Merge (Autopilot)
+description: End-to-end unattended pipeline that investigates a GitHub issue, implements the fix with tests, reviews the PR, updates against main, and merges automatically without human intervention.
+
+manager:
+  mode: none
+
+isolation:
+  mode: worktree
+  base: main
+
+inputs:
+  issue_number:
+    type: number
+    required: true
+    description: GitHub issue number in LeoGu111/pencil-layer to resolve and merge
+  base_branch:
+    type: string
+    default: main
+    description: Target base branch for the pull request and merge
+  merge_method:
+    type: enum
+    values: [squash, merge, rebase]
+    default: squash
+    description: GitHub merge method used when merging the approved pull request
+
+outputs:
+  pr_url:
+    type: string
+    value: "{{ steps.implement.outputs.pr_url }}"
+  pr_number:
+    type: number
+    value: "{{ steps.implement.outputs.pr_number }}"
+  branch:
+    type: string
+    value: "{{ steps.implement.outputs.branch }}"
+  merge_commit:
+    type: string
+    value: "{{ steps.merge.outputs.merge_commit }}"
+
+steps:
+  - id: investigate
+    title: Investigate issue
+    short_title: Investigate
+    description: Reads the GitHub issue and codebase in the isolated worktree and produces a concrete implementation and test plan.
+    role:
+      name: issue_investigator
+      prompt: |
+        Investigate GitHub issue #{{ inputs.issue_number }} against base branch `{{ inputs.base_branch }}` in worktree `{{ worktree }}`.
+        Check whether it is still open and actionable, then produce a detailed implementation and test plan.
+    inputs: [issue_number, base_branch]
+    outputs:
+      issue_title: { type: string, description: Title of the GitHub issue }
+      plan: { type: string, description: Concrete implementation and verification plan }
+    outcomes: [ready, already_resolved, blocked]
+    on:
+      already_resolved: end
+      blocked: fail
+    retries: 1
+    timeout: 20m
+
+  - id: implement
+    title: Implement and open PR
+    short_title: Implement
+    description: Implements the fix with unit tests, verifies test/lint/build, commits on the worktree branch, and opens or updates the pull request.
+    needs: [investigate]
+    role:
+      name: issue_implementer
+      prompt: |
+        Resolve GitHub issue #{{ inputs.issue_number }} ({{ inputs.issue_title }}) in worktree `{{ worktree }}` targeting `{{ inputs.base_branch }}`.
+
+        Implementation plan:
+        {{ inputs.plan }}
+
+        Run `npm test`, `npm run lint`, and `npm run build` before committing and pushing.
+        Open or update the pull request with `Closes #{{ inputs.issue_number }}`.
+    inputs:
+      issue_number: ~
+      base_branch: ~
+      issue_title: "{{ steps.investigate.outputs.issue_title }}"
+      plan: "{{ steps.investigate.outputs.plan }}"
+    outputs:
+      pr_url: { type: string, description: Pull request URL }
+      pr_number: { type: number, description: Pull request number }
+      branch: { type: string, description: Head branch name }
+      changes_summary: { type: string, description: Summary of changes and checks }
+    retries: 1
+    timeout: 45m
+
+  - id: review
+    title: Automated PR review
+    short_title: Review
+    description: Independently audits the PR diff against the issue requirements and re-runs tests, lint, and build.
+    needs: [implement]
+    role:
+      name: pr_reviewer
+      prompt: |
+        Review pull request #{{ inputs.pr_number }} ({{ inputs.pr_url }}) for GitHub issue #{{ inputs.issue_number }} ({{ inputs.issue_title }}) in worktree `{{ worktree }}`.
+
+        Implementer summary:
+        {{ inputs.changes_summary }}
+
+        Verify correctness, edge cases, tests, lint, and build. Approve only when the PR is ready to merge cleanly into `{{ inputs.base_branch }}`.
+    inputs:
+      issue_number: ~
+      base_branch: ~
+      issue_title: "{{ steps.investigate.outputs.issue_title }}"
+      pr_url: "{{ steps.implement.outputs.pr_url }}"
+      pr_number: "{{ steps.implement.outputs.pr_number }}"
+      changes_summary: "{{ steps.implement.outputs.changes_summary }}"
+    outputs:
+      review_summary: { type: string, description: Review verdict and findings }
+    outcomes: [approved, changes_requested]
+    on:
+      changes_requested:
+        goto: implement
+        max_loops: 3
+        decider: { by: role, role: auto_decider }
+    retries: 1
+    timeout: 20m
+
+  - id: merge
+    title: Update and merge PR
+    short_title: Merge
+    description: Syncs the PR branch with the latest base branch if needed, verifies checks, merges the PR, and confirms the issue is closed.
+    needs: [review]
+    role:
+      name: pr_merger
+      prompt: |
+        Merge approved pull request #{{ inputs.pr_number }} ({{ inputs.pr_url }}) for GitHub issue #{{ inputs.issue_number }} into `{{ inputs.base_branch }}` using merge method `{{ inputs.merge_method }}` in worktree `{{ worktree }}`.
+
+        Review summary:
+        {{ inputs.review_summary }}
+    inputs:
+      issue_number: ~
+      base_branch: ~
+      merge_method: ~
+      pr_url: "{{ steps.implement.outputs.pr_url }}"
+      pr_number: "{{ steps.implement.outputs.pr_number }}"
+      review_summary: "{{ steps.review.outputs.review_summary }}"
+    outputs:
+      merge_commit: { type: string, description: Merge commit SHA or none }
+    outcomes: [merged, needs_fix]
+    on:
+      needs_fix:
+        goto: implement
+        max_loops: 2
+        decider: { by: role, role: auto_decider }
+    retries: 1
+    timeout: 20m

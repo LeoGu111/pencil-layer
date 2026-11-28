@@ -1,0 +1,13 @@
+# This project's Sidekick: a coordinator agent beside the Playbooks screen.
+# Uses the repository's `worker` tier from defaults/main.yaml (antigravity/gemini-4-neon with codex failover).
+# Note: If the Antigravity MCP connection omits `create_agent` / `start_playbook`, switch the Sidekick to:
+#   provider: codex
+#   model: gpt-6.2-sol
+#   mode: full-access
+sidekick:
+  tier: worker
+  watch: [gate.escalated, gate.returned, run.failed, run.manager_lost, step.waiting_manager_stuck, manager.question_pending, run.held, run.released]
+  subagents: { tier: worker, archive_workspace: true, archive_after: 10m }
+  runs:
+    max_concurrent: 4
+    confirm_bulk: false
