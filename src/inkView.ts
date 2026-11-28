@@ -27,7 +27,6 @@ import { MathInsertionLine, VerticalBand, planMathBarTop, planMathInsertion } fr
 import { recognizeMathStrokes, strokesToPngBase64 } from "./mathVision";
 import { buildPageGuideLayout, computeCanvasBottomPadding } from "./pageGuides";
 import { TapLineInfo, planTapToType } from "./tapToType";
-import { spaceLayout } from "./spaceView";
 import type { AssistantLaunchOptions } from "./aiAssistant";
 import {
 	PinchActivation,
@@ -3921,7 +3920,6 @@ export class InkView implements PluginValue {
 				: cursorLineNum === lineAtY.number
 					? lineAtY
 					: this.mathInsertionLineAt(cursorLineNum);
-		const inSpace = spaceLayout(this.view).some((s) => midY >= s.top && midY <= s.top + s.height);
 		const plan = planMathInsertion({
 			formatted,
 			docLength: doc.length,
@@ -3930,7 +3928,6 @@ export class InkView implements PluginValue {
 			lastLine,
 			lineAtY,
 			cursor: { head, line: cursorLine, hasFocus: !!this.view.hasFocus },
-			inSpace,
 		});
 		this.view.dispatch({
 			changes: { from: plan.from, to: plan.from, insert: plan.insert },

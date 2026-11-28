@@ -5,7 +5,6 @@ import { InkView, type InkHost } from "../src/inkView";
 import { planMathBarTop, planMathInsertion } from "../src/mathBar";
 import { emptyInk, type InkFile, type Stroke } from "../src/model";
 import { DEFAULT_SYNCED, defaultLocal } from "../src/settings";
-import { setSpaces, spaceField } from "../src/spaceView";
 
 describe("planMathBarTop", () => {
 	it("places .pl-math-bar clear below .inline-title when it would otherwise overlap (issue #14)", () => {
@@ -268,7 +267,7 @@ afterEach(() => {
 });
 
 describe("InkView formula bar integration (issue #14)", () => {
-	it("positions .pl-math-bar clear of .inline-title, renders live MathJax preview, and inserts on a new line below trailing SpaceWidget", async () => {
+	it("positions .pl-math-bar clear of .inline-title, renders live MathJax preview, and inserts on a new line below last paragraph", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 		vi.stubGlobal("window", { setTimeout, clearTimeout, requestAnimationFrame: vi.fn(() => 1), cancelAnimationFrame: vi.fn() });
 		vi.stubGlobal("getComputedStyle", () => ({ paddingLeft: "0", paddingRight: "0", display: "block", visibility: "visible" }));
@@ -300,9 +299,7 @@ describe("InkView formula bar integration (issue #14)", () => {
 		let state = EditorState.create({
 			doc: docText,
 			selection: { anchor: docText.length },
-			extensions: [spaceField],
 		});
-		state = state.update({ effects: setSpaces.of([{ id: "sp1", pos: null, height: 320 }]) }).state;
 
 		const dispatch = vi.fn((spec: { changes?: { from: number; to?: number; insert: string }; selection?: { anchor: number } }) => {
 			if (spec.changes) {
@@ -321,10 +318,10 @@ describe("InkView formula bar integration (issue #14)", () => {
 				return {
 					doc: state.doc,
 					selection: state.selection,
-					field: (f: unknown, req?: boolean) =>
+					field: (f: unknown) =>
 						f === undefined
 							? { file: { extension: "md", path: "Test-Notiz.md" } }
-							: state.field(f as typeof spaceField, req as false),
+							: undefined,
 				};
 			},
 			dispatch,
@@ -335,22 +332,17 @@ describe("InkView formula bar integration (issue #14)", () => {
 			scaleY: 1,
 			lineBlockAt: (pos: number) => {
 				if (pos >= lastLineStart) {
-					// Composite CM6 block: text line (top 60..84) + trailing SpaceWidget (84..404)!
 					return {
 						from: lastLineStart,
 						to: docText.length,
 						top: 60,
-						bottom: 404,
-						type: [
-							{ from: lastLineStart, to: docText.length, top: 60, bottom: 84 },
-							{ from: docText.length, to: docText.length, top: 84, bottom: 404, widget: { id: "sp1" } },
-						],
+						bottom: 84,
 					};
 				}
 				return { from: 0, to: 12, top: 0, bottom: 24 };
 			},
 			lineBlockAtHeight: (y: number) => {
-				if (y >= 60) return { from: lastLineStart, to: docText.length, top: 60, bottom: 404 };
+				if (y >= 60) return { from: lastLineStart, to: docText.length, top: 60, bottom: 84 };
 				return { from: 0, to: 12, top: 0, bottom: 24 };
 			},
 			posAtCoords: () => docText.length,
@@ -439,6 +431,6 @@ describe("InkView formula bar integration (issue #14)", () => {
 		expect(insertBtn).toBeDefined();
 		insertBtn!.dispatchEvent(new Event("click"));
 
-		expect(state.doc.toString()).toBe("# Test-Notiz\n\nLetzter Absatz vor dem freien Zeichenbereich.\n$1 + 2$");
+		expect(state.doc.toString()).toBe(`# Test-Notiz\n\nLetzter Absatz vor dem freien Zeichenbereich.${"\n".repeat(10)}$1 + 2$`);
 	});
 });
