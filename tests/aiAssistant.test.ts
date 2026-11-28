@@ -171,7 +171,9 @@ vi.mock("obsidian", () => {
 });
 
 import {
+	GEMINI_MODELS,
 	GeminiAssistantModal,
+	askGemini,
 	buildWebHandoffPrompt,
 	copyWebHandoffToClipboard,
 	type AssistantHost,
@@ -208,7 +210,7 @@ describe("aiAssistant", () => {
 
 	it("preserves rendered chat thread and draft input when saving an API key", async () => {
 		let apiKey = "AIza-initial";
-		let model: GeminiModel = "gemini-4-hydrogen";
+		let model: GeminiModel = "gemini-2.5-flash";
 		const host: AssistantHost = {
 			getApiKey: () => apiKey,
 			setApiKey: (k) => {
@@ -255,7 +257,7 @@ describe("aiAssistant", () => {
 
 	it("toggles Direkt senden button and summary cleanly when adding or clearing an API key", () => {
 		let apiKey = "";
-		let model: GeminiModel = "gemini-4-hydrogen";
+		let model: GeminiModel = "gemini-2.5-flash";
 		const host: AssistantHost = {
 			getApiKey: () => apiKey,
 			setApiKey: (k) => {
@@ -306,7 +308,7 @@ describe("aiAssistant", () => {
 		const host: AssistantHost = {
 			getApiKey: () => "",
 			setApiKey: () => {},
-			getModel: () => "gemini-4-hydrogen",
+			getModel: () => "gemini-2.5-flash",
 			setModel: () => {},
 		};
 		// 1x1 transparent PNG base64
@@ -359,5 +361,57 @@ describe("aiAssistant", () => {
 		expect(result).toBe("text");
 		expect(writeText).toHaveBeenCalledWith("Erkläre Satz 2");
 		expect(write).not.toHaveBeenCalled();
+	});
+
+	it("calls Gemini Developer API with valid model IDs and sanitizes legacy/invalid values", async () => {
+		mockRequestUrl.mockResolvedValue({
+			status: 200,
+			json: { candidates: [{ content: { parts: [{ text: "ok" }] } }] },
+		});
+
+		const cases: { input: string; expected: string }[] = [
+			{ input: "gemini-2.5-flash", expected: "gemini-2.5-flash" },
+			{ input: "gemini-2.5-pro", expected: "gemini-2.5-pro" },
+			{ input: "gemini-2.5-flash-lite", expected: "gemini-2.5-flash-lite" },
+			{ input: "gemini-4-hydrogen", expected: "gemini-2.5-flash" },
+			{ input: "gemini-4-argon", expected: "gemini-2.5-pro" },
+			{ input: "gemini-4-neon", expected: "gemini-2.5-pro" },
+			{ input: "gemini-4-carbon", expected: "gemini-2.5-pro" },
+			{ input: "gemini-3.8-flash", expected: "gemini-2.5-flash-lite" },
+			{ input: "non-existent-model", expected: "gemini-2.5-flash" },
+		];
+
+		for (const { input, expected } of cases) {
+			mockRequestUrl.mockClear();
+			const reply = await askGemini({
+				apiKey: "AIza-test",
+				model: input as GeminiModel,
+				prompt: "2 + 2?",
+			});
+			expect(reply).toBe("ok");
+			expect(mockRequestUrl).toHaveBeenCalledTimes(1);
+			const req = mockRequestUrl.mock.calls[0]?.[0] as { url: string };
+			expect(req.url).toBe(
+				`https://generativelanguage.googleapis.com/v1beta/models/${expected}:generateContent?key=AIza-test`,
+			);
+		}
+	});
+
+	it("selects the sanitized model option in GeminiAssistantModal when host returns a legacy ID", () => {
+		const host: AssistantHost = {
+			getApiKey: () => "",
+			setApiKey: () => {},
+			getModel: () => "gemini-4-argon" as GeminiModel,
+			setModel: () => {},
+		};
+		const modal = new GeminiAssistantModal({} as never, host, {});
+		modal.open();
+
+		const root = modal.contentEl as unknown as MockEl;
+		const select = root.findOne((el) => el.classList.has("pl-ai-model"))!;
+		const options = select.findAll((el) => el.tagName === "option");
+		expect(options.map((o) => o.value)).toEqual(GEMINI_MODELS.map((m) => m.value));
+		const selected = options.find((o) => o.selected);
+		expect(selected?.value).toBe("gemini-2.5-pro");
 	});
 });

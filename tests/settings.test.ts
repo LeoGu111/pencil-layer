@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+	DEFAULT_GEMINI_MODEL,
 	DEFAULT_PEN_WIDTHS,
 	DEFAULT_SYNCED,
+	GEMINI_MODELS,
 	HIGHLIGHTER_COLORS,
 	HIGHLIGHTER_WIDTHS,
 	PEN_COLORS,
@@ -10,6 +12,7 @@ import {
 	lassoSelects,
 	localOnly,
 	toolTap,
+	sanitizeGeminiModel,
 	sanitizeHoldMs,
 	sanitizeLocal,
 	needsLocalMigration,
@@ -415,14 +418,35 @@ describe("Apple Pencil feel, tilt & gestures settings", () => {
 		expect(Object.keys(splitPatch({ tapToType: false }).local)).toEqual(["tapToType"]);
 	});
 
-	it("uses current Gemini 4 models by default and migrates legacy Gemini 2.5 selections", () => {
-		expect(defaultLocal(true).geminiModel).toBe("gemini-4-hydrogen");
-		expect(sanitizeLocal({ geminiModel: "gemini-2.5-flash" }, true).geminiModel).toBe("gemini-4-hydrogen");
-		expect(sanitizeLocal({ geminiModel: "gemini-2.5-pro" }, true).geminiModel).toBe("gemini-4-argon");
-		expect(sanitizeLocal({ geminiModel: "gemini-4-neon" }, true).geminiModel).toBe("gemini-4-neon");
-		expect(sanitizeLocal({ geminiModel: "gemini-4-carbon" }, true).geminiModel).toBe("gemini-4-carbon");
-		expect(sanitizeLocal({ geminiModel: "gemini-3.8-flash" }, true).geminiModel).toBe("gemini-3.8-flash");
-		expect(sanitizeLocal({ geminiModel: "unknown-old-model" }, true).geminiModel).toBe("gemini-4-hydrogen");
+	it("uses valid Gemini 2.5 Developer API models by default and migrates broken legacy IDs", () => {
+		expect(DEFAULT_GEMINI_MODEL).toBe("gemini-2.5-flash");
+		expect(defaultLocal(true).geminiModel).toBe("gemini-2.5-flash");
+		expect(defaultLocal(false).geminiModel).toBe("gemini-2.5-flash");
+
+		// Valid API model IDs are preserved
+		expect(sanitizeLocal({ geminiModel: "gemini-2.5-flash" }, true).geminiModel).toBe("gemini-2.5-flash");
+		expect(sanitizeLocal({ geminiModel: "gemini-2.5-pro" }, true).geminiModel).toBe("gemini-2.5-pro");
+		expect(sanitizeLocal({ geminiModel: "gemini-2.5-flash-lite" }, true).geminiModel).toBe("gemini-2.5-flash-lite");
+
+		// Broken IDs saved by 1.1.3-beta.9/10 are migrated to valid Gemini 2.5 API IDs
+		expect(sanitizeLocal({ geminiModel: "gemini-4-hydrogen" }, true).geminiModel).toBe("gemini-2.5-flash");
+		expect(sanitizeLocal({ geminiModel: "gemini-4-argon" }, true).geminiModel).toBe("gemini-2.5-pro");
+		expect(sanitizeLocal({ geminiModel: "gemini-4-neon" }, true).geminiModel).toBe("gemini-2.5-pro");
+		expect(sanitizeLocal({ geminiModel: "gemini-4-carbon" }, true).geminiModel).toBe("gemini-2.5-pro");
+		expect(sanitizeLocal({ geminiModel: "gemini-3.8-flash" }, true).geminiModel).toBe("gemini-2.5-flash-lite");
+
+		// Unknown or non-string inputs fall back to default
+		expect(sanitizeLocal({ geminiModel: "unknown-old-model" }, true).geminiModel).toBe("gemini-2.5-flash");
+		expect(sanitizeGeminiModel(null)).toBe("gemini-2.5-flash");
+		expect(sanitizeGeminiModel(undefined)).toBe("gemini-2.5-flash");
+		expect(sanitizeGeminiModel(42)).toBe("gemini-2.5-flash");
+
+		// Every exposed model option is a valid gemini-2.5-* API ID
+		expect(GEMINI_MODELS.length).toBeGreaterThan(0);
+		for (const m of GEMINI_MODELS) {
+			expect(m.value).toMatch(/^gemini-2\.5-/);
+			expect(sanitizeGeminiModel(m.value)).toBe(m.value);
+		}
 	});
 
 	it("keeps Gemini and OpenAI API keys strictly separated when resolving Gemini assistant key", () => {

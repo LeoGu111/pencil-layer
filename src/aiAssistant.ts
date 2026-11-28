@@ -13,21 +13,10 @@
  */
 import { App, Modal, Notice, Platform, requestUrl } from "obsidian";
 import { copyPngToClipboard } from "./screenshot";
+import { DEFAULT_GEMINI_MODEL, GEMINI_MODELS, sanitizeGeminiModel, type GeminiModel } from "./settings";
 
-export type GeminiModel =
-	| "gemini-4-hydrogen"
-	| "gemini-4-neon"
-	| "gemini-4-argon"
-	| "gemini-4-carbon"
-	| "gemini-3.8-flash";
-
-export const GEMINI_MODELS: readonly { value: GeminiModel; label: string }[] = [
-	{ value: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen (Default · fast)" },
-	{ value: "gemini-4-neon", label: "Gemini 4 Neon (Math, STEM & Code)" },
-	{ value: "gemini-4-argon", label: "Gemini 4 Argon (Deep thinking)" },
-	{ value: "gemini-4-carbon", label: "Gemini 4 Carbon (Flagship)" },
-	{ value: "gemini-3.8-flash", label: "Gemini 3.8 Flash (Ultra-fast)" },
-];
+export { DEFAULT_GEMINI_MODEL, GEMINI_MODELS, sanitizeGeminiModel };
+export type { GeminiModel };
 
 export const GEMINI_VIEW_TYPE = "ink-pages-gemini-view";
 export const GEMINI_WEB_URL = "https://gemini.google.com/app";
@@ -176,8 +165,9 @@ export async function askGemini(req: GeminiRequest): Promise<string> {
 	}
 	contents.push({ role: "user", parts: userParts });
 
+	const model = sanitizeGeminiModel(req.model);
 	const res = await requestUrl({
-		url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(req.model)}:generateContent?key=${encodeURIComponent(key)}`,
+		url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		throw: false,
@@ -364,12 +354,13 @@ export class GeminiAssistantModal extends Modal {
 		});
 		const advBody = adv.createDiv({ cls: "pl-ai-advanced-body" });
 		const modelSelect = advBody.createEl("select", { cls: "dropdown pl-ai-model" });
+		const currentModel = sanitizeGeminiModel(this.host.getModel());
 		for (const m of GEMINI_MODELS) {
 			const opt = modelSelect.createEl("option", { value: m.value, text: m.label });
-			if (m.value === this.host.getModel()) opt.selected = true;
+			if (m.value === currentModel) opt.selected = true;
 		}
 		modelSelect.addEventListener("change", () => {
-			this.host.setModel(modelSelect.value as GeminiModel);
+			this.host.setModel(sanitizeGeminiModel(modelSelect.value));
 		});
 		const row = advBody.createDiv({ cls: "pl-ai-key-row" });
 		const keyInput = row.createEl("input", {

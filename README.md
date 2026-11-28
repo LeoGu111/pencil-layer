@@ -213,7 +213,7 @@ Tap the **Ruler** button (ruler icon) to activate the straight ruler (`Lineal`),
 
 - Open from the **sparkles** button on the toolbar, **⋯ → Gemini KI-Assistent fragen**, **Frag KI** in the lasso menu (attaches a PNG of the selected handwriting), or the commands **Open Gemini AI assistant** and **Open Gemini account sidebar (Google AI Pro)**.
 - **Desktop:** Open the embedded Google Gemini sidebar (`https://gemini.google.com/app` in a persistent session so you can sign in with your Google AI Pro account without an API key), or use the assistant modal.
-- **iPad / mobile & modal:** 1-tap clipboard handoff copies your handwritten selection image or question + note context and opens Google AI Pro (`gemini.google.com/app`, handy in Split View / Slide Over). Optionally paste a local Google AI Studio API key in settings for direct in-app replies using Gemini 4 (`Hydrogen`, `Neon`, `Argon`, `Carbon`) or `Gemini 3.8 Flash`.
+- **iPad / mobile & modal:** 1-tap clipboard handoff copies your handwritten selection image or question + note context and opens Google AI Pro (`gemini.google.com/app`, handy in Split View / Slide Over). Optionally paste a local Google AI Studio API key in settings for direct in-app replies using Gemini 2.5 Flash, Gemini 2.5 Pro, or Gemini 2.5 Flash-Lite.
 
 ### Ink and text together
 
@@ -314,7 +314,7 @@ All commands are in the command palette, and none has a default hotkey. You can 
 | Double-tap action | Toggle eraser | Synced | Toggle eraser, Previous tool, Toggle tool palette, or Undo ink. |
 | Apple Pencil Pro squeeze action | Toggle tool palette | Synced | Action when a bridged squeeze event arrives from the host. |
 | Gemini API-Key (lokal auf diesem Gerät) | Empty | This device | Optional Google AI Studio API key for direct in-app Gemini replies and Gemini Vision LaTeX. |
-| Gemini Modell | Gemini 4 Hydrogen | This device | Model used by the in-app Gemini AI assistant. |
+| Gemini model | Gemini 2.5 Flash | This device | Model used by the in-app Gemini AI assistant. |
 | Formula mode (auto LaTeX) | Off | This device | Automatically convert handwritten equations after a short pause. |
 | Auto-convert pause (ms) | 1200 | This device | Delay after the last stroke before converting (600–3500). |
 | LaTeX delimiters | Auto | This device | Auto (`$$` for fractions/roots/integrals, `$` inline), Inline (`$...$`), or Block (`$$...$$`). |
