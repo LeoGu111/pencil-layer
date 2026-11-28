@@ -233,6 +233,11 @@ export const STROKE_ERASER_RADIUS = 10;
 export const HOLD_MS_MIN = 200;
 export const HOLD_MS_MAX = 1500;
 
+/** Auto-convert pause bounds/default for Formula mode (ms). */
+export const DEFAULT_MATH_AUTO_DELAY_MS = 1200;
+export const MATH_AUTO_DELAY_MIN = 600;
+export const MATH_AUTO_DELAY_MAX = 3500;
+
 /** Highlighter widths in px (normal ≈ half a text line, wide ≈ a full text line). */
 export const HIGHLIGHTER_WIDTHS: Readonly<Record<HighlighterWidth, number>> = { normal: 12, wide: 22 };
 
@@ -303,7 +308,7 @@ export function defaultLocal(_isMobile: boolean): LocalSettings {
 		compass: false,
 		compassRadius: 100,
 		mathMode: false,
-		mathAutoDelayMs: 1200,
+		mathAutoDelayMs: DEFAULT_MATH_AUTO_DELAY_MS,
 		mathDelimiters: "auto",
 		mathProvider: "offline",
 		mathApiKey: "",
@@ -378,6 +383,13 @@ export function sanitizeHoldMs(v: unknown, fallback = DEFAULT_HOLD_MS): number {
 	return Math.min(Math.max(Math.round(n), HOLD_MS_MIN), HOLD_MS_MAX);
 }
 
+/** Formula auto-convert pause in ms, clamped; `fallback` for anything that isn't a finite number. */
+export function sanitizeMathAutoDelayMs(v: unknown, fallback = DEFAULT_MATH_AUTO_DELAY_MS): number {
+	const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+	if (typeof n !== "number" || !Number.isFinite(n)) return fallback;
+	return Math.min(Math.max(Math.round(n), MATH_AUTO_DELAY_MIN), MATH_AUTO_DELAY_MAX);
+}
+
 /**
  * Synced settings from `data.json` (any shape, incl. M1's). Unknown/invalid values fall back to
  * defaults; M1-only keys (penSize, highlighterSize, toolbarVisible, mouseDraws) are dropped;
@@ -388,10 +400,12 @@ export function sanitizeHoldMs(v: unknown, fallback = DEFAULT_HOLD_MS): number {
  * double-tap → eraser is switched OFF (it used to default on and misfired on dotted i's; the user
  * asked for it to be opt-in) and the old 450 ms default hold delay becomes the new 500 ms default.
  */
-export function sanitizeSynced(raw: unknown): SyncedSettings {
+export function sanitizeSynced(raw: unknown, opts?: { isIosApp?: boolean }): SyncedSettings {
+	const isFresh = raw == null;
 	const r = asObject(raw);
 	const version = typeof r.settingsVersion === "number" && Number.isFinite(r.settingsVersion) ? r.settingsVersion : 1;
-	const legacy = version < 2;
+	const legacy = !isFresh && version < 2;
+	const defaultDoubleTap = opts?.isIosApp ? true : DEFAULT_SYNCED.doubleTapEraser;
 	const w = asObject(r.penWidths);
 	const preset = r.penPreset === "dotted" ? "dashed" : r.penPreset;
 	return {
@@ -414,7 +428,7 @@ export function sanitizeSynced(raw: unknown): SyncedSettings {
 		shapeSnap: typeof r.shapeSnap === "boolean" ? r.shapeSnap : DEFAULT_SYNCED.shapeSnap,
 		shapeHoldMs: legacy && r.shapeHoldMs === 450 ? DEFAULT_HOLD_MS : sanitizeHoldMs(r.shapeHoldMs),
 		tiltShading: bool(r.tiltShading, DEFAULT_SYNCED.tiltShading),
-		doubleTapEraser: legacy ? false : bool(r.doubleTapEraser, DEFAULT_SYNCED.doubleTapEraser),
+		doubleTapEraser: legacy ? false : bool(r.doubleTapEraser, defaultDoubleTap),
 		doubleTapAction: sanitizePencilGestureAction(r.doubleTapAction, DEFAULT_SYNCED.doubleTapAction),
 		squeezeAction: sanitizePencilGestureAction(r.squeezeAction, DEFAULT_SYNCED.squeezeAction),
 		scribbleErase: typeof r.scribbleErase === "boolean" ? r.scribbleErase : DEFAULT_SYNCED.scribbleErase,
@@ -476,8 +490,7 @@ export function sanitizeLocal(raw: unknown, isMobile: boolean): LocalSettings {
 		compassRadius: typeof r.compassRadius === "number" && Number.isFinite(r.compassRadius)
 			? Math.max(40, Math.min(200, Math.round(r.compassRadius))) : d.compassRadius,
 		mathMode: bool(r.mathMode, d.mathMode),
-		mathAutoDelayMs: typeof r.mathAutoDelayMs === "number" && Number.isFinite(r.mathAutoDelayMs)
-			? Math.max(600, Math.min(3500, Math.round(r.mathAutoDelayMs))) : d.mathAutoDelayMs,
+		mathAutoDelayMs: sanitizeMathAutoDelayMs(r.mathAutoDelayMs, d.mathAutoDelayMs),
 		mathDelimiters: oneOf(MATH_DELIMITERS, r.mathDelimiters, d.mathDelimiters),
 		mathProvider: oneOf(MATH_PROVIDERS, r.mathProvider, d.mathProvider),
 		mathApiKey: typeof r.mathApiKey === "string" ? r.mathApiKey : d.mathApiKey,
