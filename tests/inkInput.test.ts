@@ -713,7 +713,7 @@ describe("free drawing without Ink spaces", () => {
 		currentZoom = 2;
 		ink.setZoom(2);
 		pendingMeasure!.write(pendingMeasure!.read(view as unknown as EditorView));
-		const endLabelAt2x = guideChildren.find((c) => (c as unknown as { textContent?: string }).textContent?.includes("Ende Seite 1"));
+		const endLabelAt2x = guideChildren.find((c) => (c as unknown as { textContent?: string }).textContent?.includes("End of page 1"));
 		expect(endLabelAt2x).toBeDefined();
 		const labelXCalls2x = endLabelAt2x!.setAttribute.mock.calls.filter(([k]) => k === "x").map(([, v]) => Number(v));
 		// Must be placed inside the 360px visible unzoomed width (~352), NOT at 710 (which assumed 800 unzoomed px).

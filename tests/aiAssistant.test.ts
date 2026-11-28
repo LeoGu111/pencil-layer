@@ -196,14 +196,14 @@ describe("aiAssistant", () => {
 	});
 
 	it("formats question and note context cleanly for Google AI Pro web handoff", () => {
-		const text = buildWebHandoffPrompt("Erkläre Satz 2", "Analysis", "Satz 2: Jede stetige Funktion...");
-		expect(text).toContain("Erkläre Satz 2");
-		expect(text).toContain("Notiz-Kontext (Analysis):");
-		expect(text).toContain("Satz 2: Jede stetige Funktion...");
+		const text = buildWebHandoffPrompt("Explain Theorem 2", "Analysis", "Theorem 2: Every continuous function...");
+		expect(text).toContain("Explain Theorem 2");
+		expect(text).toContain("Note context (Analysis):");
+		expect(text).toContain("Theorem 2: Every continuous function...");
 	});
 
 	it("omits context section when note is blank", () => {
-		expect(buildWebHandoffPrompt("Hallo", "Leer", "   ")).toBe("Hallo");
+		expect(buildWebHandoffPrompt("Hello", "Empty", "   ")).toBe("Hello");
 	});
 
 	it("preserves rendered chat thread and draft input when saving an API key", async () => {
@@ -237,10 +237,10 @@ describe("aiAssistant", () => {
 		const threadBefore = root.findOne((el) => el.classList.has("pl-ai-thread"))!;
 		expect(threadBefore.findAll((el) => el.classList.has("pl-ai-msg"))).toHaveLength(2);
 
-		// User types a follow-up draft, then updates the API key and clicks Speichern
+		// User types a follow-up draft, then updates the API key and clicks Save
 		input.value = "Und warum?";
 		const keyInput = root.findOne((el) => el.classList.has("pl-ai-key-input"))!;
-		const saveBtn = root.findAll((el) => el.tagName === "button").find((el) => el.textContent === "Speichern")!;
+		const saveBtn = root.findAll((el) => el.tagName === "button").find((el) => el.textContent === "Save")!;
 		keyInput.value = "AIza-updated";
 		saveBtn.click();
 
@@ -278,12 +278,12 @@ describe("aiAssistant", () => {
 		const input = root.findOne((el) => el.classList.has("pl-ai-input"))!;
 		input.value = "Meine Frage";
 		const keyInput = root.findOne((el) => el.classList.has("pl-ai-key-input"))!;
-		const saveBtn = root.findAll((el) => el.tagName === "button").find((el) => el.textContent === "Speichern")!;
+		const saveBtn = root.findAll((el) => el.tagName === "button").find((el) => el.textContent === "Save")!;
 
 		keyInput.value = "AIza-new";
 		saveBtn.click();
 		expect(root.findOne((el) => el.classList.has("pl-ai-send"))).toBeDefined();
-		expect(summary.textContent).toContain("Direkt-Modus aktiv");
+		expect(summary.textContent).toContain("Direct mode active");
 		expect(input.value).toBe("Meine Frage");
 
 		// Clearing the API key removes the send button while preserving input and thread
@@ -322,7 +322,7 @@ describe("aiAssistant", () => {
 		const root = modal.contentEl as unknown as MockEl;
 		const actions = root.findOne((el) => el.classList.has("pl-ai-account-actions"))!;
 		const textProBtn = actions.children[1];
-		expect(textProBtn.textContent).toContain("Bild");
+		expect(textProBtn.textContent).toContain("image");
 		textProBtn.click();
 		await new Promise((r) => setTimeout(r, 0));
 

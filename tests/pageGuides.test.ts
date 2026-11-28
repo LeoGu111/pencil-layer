@@ -3,7 +3,7 @@ import type { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InkView, type InkHost } from "../src/inkView";
 import { emptyInk } from "../src/model";
-import { buildPageGuideLayout, computeCanvasBottomPadding, nextPageGuide, pageGuideMetrics, pageGuidePrintConfig } from "../src/pageGuides";
+import { PAGE_GUIDE_LABELS, buildPageGuideLayout, computeCanvasBottomPadding, nextPageGuide, pageGuideMetrics, pageGuidePrintConfig } from "../src/pageGuides";
 import { DEFAULT_SYNCED, defaultLocal } from "../src/settings";
 
 class MockElement extends EventTarget {
@@ -237,6 +237,9 @@ describe("pageGuides", () => {
 		expect(a3.paperWidth).toBeGreaterThan(1100);
 		expect(a3.height).toBeGreaterThan(a4.height * 1.35);
 		expect(a4Land.width).toBeGreaterThan(a4Land.height);
+		expect(a4Land.label).toBe("A4 landscape");
+		expect(pageGuideMetrics("A3-landscape")?.label).toBe("A3 landscape");
+		expect(PAGE_GUIDE_LABELS["A4-landscape"]).toBe("A4 ↔");
 		expect(pageGuideMetrics("off")).toBeNull();
 	});
 
@@ -313,7 +316,7 @@ describe("pageGuides", () => {
 		expect(Number(firstBreak?.attributes.get("y1"))).toBe(a4.height - 43);
 
 		const labels = guides.children.filter((el) => el.tagName === "text");
-		const page1Label = labels.find((t) => t.textContent.includes("Seite 1") && !t.textContent.includes("Ende"));
+		const page1Label = labels.find((t) => t.textContent.includes("Page 1") && !t.textContent.includes("End of page"));
 		expect(page1Label).toBeDefined();
 		// Placed cleanly above the Page 1 top border (-43), never overlapping .inline-title (-43..-12) or line 1 (0+).
 		expect(Number(page1Label!.attributes.get("y"))).toBe(-49);
@@ -330,13 +333,13 @@ describe("pageGuides", () => {
 		const hiddenBreak = hidden.guides.children.find((el) => el.classes.has("pl-guide-break"));
 		expect(Number(hiddenBreak?.attributes.get("y1"))).toBe(a4.height);
 		const hiddenLabel = hidden.guides.children.find(
-			(el) => el.tagName === "text" && el.textContent.includes("Seite 1") && !el.textContent.includes("Ende"),
+			(el) => el.tagName === "text" && el.textContent.includes("Page 1") && !el.textContent.includes("End of page"),
 		);
 		expect(Number(hiddenLabel?.attributes.get("y"))).toBe(-6);
 
 		const tight = setupEditorGuides({ inlineTitleVisible: true, scrollerTopPadding: 0 });
 		const tightLabel = tight.guides.children.find(
-			(el) => el.tagName === "text" && el.textContent.includes("Seite 1") && !el.textContent.includes("Ende"),
+			(el) => el.tagName === "text" && el.textContent.includes("Page 1") && !el.textContent.includes("End of page"),
 		);
 		expect(Number(tightLabel?.attributes.get("y"))).toBe(-43 + 14);
 		expect(tightLabel?.attributes.get("text-anchor")).toBe("end");

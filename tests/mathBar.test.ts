@@ -420,14 +420,14 @@ describe("InkView formula bar integration (issue #14)", () => {
 		await Promise.resolve();
 		expect(preview?.children[0].textContent).toBe("1 + 2");
 
-		// Click "Einfügen" button.
+		// Click "Insert" button.
 		const buttons: MockDomNode[] = [];
 		const collectButtons = (n: MockDomNode) => {
 			if (n.tagName === "BUTTON") buttons.push(n);
 			for (const c of n.children) collectButtons(c);
 		};
 		collectButtons(bar!);
-		const insertBtn = buttons.find((b) => b.textContent === "Einfügen");
+		const insertBtn = buttons.find((b) => b.textContent === "Insert");
 		expect(insertBtn).toBeDefined();
 		insertBtn!.dispatchEvent(new Event("click"));
 

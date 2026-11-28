@@ -529,7 +529,7 @@ describe("toolbar popover outside dismissal", () => {
 		expect(addStroke).not.toHaveBeenCalled();
 
 		// Open Ruler popover and dismiss by clicking outside.
-		openPopoverButton("Lineal");
+		openPopoverButton("Ruler");
 		expect(leafEl.querySelector(".pl-popover-ruler")).not.toBeNull();
 		clickTarget(contentDOM, "mouse", 1);
 		expect(leafEl.querySelector(".pl-popover")).toBeNull();
