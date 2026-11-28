@@ -4,6 +4,7 @@
  * reset badge.
  */
 import type { EditorView } from "@codemirror/view";
+import { computedStyleOf } from "./dom";
 import { blockStylusTouch, onTap } from "./tap";
 import {
 	PinchActivation,
@@ -17,9 +18,13 @@ import {
 	pinchScale,
 	scrollForZoomAnchor,
 	wheelZoomFactor,
+	zoomSpacerSize,
+	zoomedSizerMarginLeft,
 } from "./zoom";
 
 export interface ZoomSize {
+	left?: number;
+	top?: number;
 	width: number;
 	height: number;
 }
@@ -28,12 +33,15 @@ export interface ZoomHost {
 	getOverlayGeo(): ZoomSize | null;
 	onZoomApplied(): void;
 	onZoomNeedsRender(): void;
+	hasPageGuide?: () => boolean;
 }
 
 export class ZoomController {
 	private zoom = 1;
 	private sizerEl: HTMLElement | null = null;
 	private zoomBaseSizerWidth: number | null = null;
+	private zoomBaseCentered = false;
+	private lastZoomMarginLeft: number | null = null;
 	private zoomSpacer: HTMLElement | null = null;
 	private zoomBadge: HTMLElement | null = null;
 	private pinch: {
@@ -74,8 +82,14 @@ export class ZoomController {
 	zoomBy(factor: number): void {
 		const sd = this.view.scrollDOM;
 		const r = sd.getBoundingClientRect();
-		const focal = { x: r.left + (sd.clientWidth || 400) / 2, y: r.top + (sd.clientHeight || 400) / 2 };
-		this.setZoom(this.zoom * factor, focal);
+		const anchorEl = this.sizerEl ?? this.zoomTargetEl() ?? this.view.contentDOM;
+		const aRect = anchorEl.getBoundingClientRect();
+		const scrollLeft = sd.scrollLeft || 0;
+		const focalY = r.top + (sd.clientHeight || 400) / 2;
+		// Keep the page's left edge visible when zooming in from scrollLeft = 0 (or while the left edge
+		// is still inside the viewport) so +/- commands never clip line starts off the left edge.
+		const focalX = scrollLeft > 0 && aRect.left <= r.left ? r.left : undefined;
+		this.setZoom(this.zoom * factor, { x: focalX, y: focalY });
 	}
 
 	zoomIn(): void {
@@ -90,7 +104,20 @@ export class ZoomController {
 		this.setZoom(1);
 	}
 
-	setZoom(nextZoom: number, focalClient?: { x: number; y: number }, prevFocalClient?: { x: number; y: number }): void {
+	resetForNote(): void {
+		this.pinch = null;
+		if (this.zoom !== 1 || this.zoomBaseSizerWidth !== null || this.zoomSpacer || this.zoomBadge) {
+			this.resetZoomDom();
+			this.updateSpacer(null);
+			this.updateBadge();
+		}
+	}
+
+	setZoom(
+		nextZoom: number,
+		focalClient?: { x?: number; y?: number },
+		prevFocalClient?: { x?: number; y?: number },
+	): void {
 		const target = clampZoom(nextZoom, ZOOM_MIN, ZOOM_MAX);
 		const prev = this.zoom;
 		const sd = this.view.scrollDOM;
@@ -100,36 +127,78 @@ export class ZoomController {
 		const sizer = this.sizerEl ?? this.zoomTargetEl();
 		const anchorEl = sizer ?? this.view.contentDOM;
 		const beforeRect = anchorEl.getBoundingClientRect();
+		const sdCs = computedStyleOf(sd);
+		const padL = parseFloat(sdCs.paddingLeft) || 0;
 		if (prev === 1 && target !== 1 && anchorEl && anchorEl.offsetWidth > 0) {
 			this.zoomBaseSizerWidth = anchorEl.offsetWidth;
+			this.zoomBaseCentered = sizer ? (sizer.offsetLeft || 0) > padL + 1 : false;
 		} else if (target === 1) {
 			this.zoomBaseSizerWidth = null;
+			this.zoomBaseCentered = false;
 		}
 		this.zoom = target;
 		this.applyZoomDom();
-		if (focalClient && prev > 0) {
+		if (target === 1 && prev !== 1) {
+			sd.scrollLeft = 0;
+		} else if (focalClient && prev > 0) {
 			const ratio = target / prev;
 			const afterRect = anchorEl.getBoundingClientRect();
 			if ((beforeRect.width ?? 0) > 0 && (afterRect.width ?? 0) > 0) {
 				const pf = prevFocalClient ?? focalClient;
-				const curX = afterRect.left + (pf.x - beforeRect.left) * ratio;
-				const curY = afterRect.top + (pf.y - beforeRect.top) * ratio;
 				const sdScaleX = sd.offsetWidth > 0 && sRect.width > 0 ? sRect.width / sd.offsetWidth : 1;
 				const sdScaleY = sd.offsetHeight > 0 && sRect.height > 0 ? sRect.height / sd.offsetHeight : 1;
-				sd.scrollLeft = Math.max(0, sd.scrollLeft + (curX - focalClient.x) / sdScaleX);
-				sd.scrollTop = Math.max(0, sd.scrollTop + (curY - focalClient.y) / sdScaleY);
+				if (focalClient.x !== undefined) {
+					const pfX = pf.x ?? focalClient.x;
+					const curX = afterRect.left + (pfX - beforeRect.left) * ratio;
+					sd.scrollLeft = Math.max(0, sd.scrollLeft + (curX - focalClient.x) / sdScaleX);
+				}
+				if (focalClient.y !== undefined) {
+					const pfY = pf.y ?? focalClient.y;
+					const curY = afterRect.top + (pfY - beforeRect.top) * ratio;
+					sd.scrollTop = Math.max(0, sd.scrollTop + (curY - focalClient.y) / sdScaleY);
+				}
 			} else {
-				const fx0 = (prevFocalClient?.x ?? focalClient.x) - sRect.left;
-				const fy0 = (prevFocalClient?.y ?? focalClient.y) - sRect.top;
-				const fx1 = focalClient.x - sRect.left;
-				const fy1 = focalClient.y - sRect.top;
-				sd.scrollLeft = scrollForZoomAnchor(oldScrollLeft, fx0, ratio, fx1);
-				sd.scrollTop = scrollForZoomAnchor(oldScrollTop, fy0, ratio, fy1);
+				if (focalClient.x !== undefined) {
+					const fx0 = (prevFocalClient?.x ?? focalClient.x) - sRect.left;
+					const fx1 = focalClient.x - sRect.left;
+					sd.scrollLeft = scrollForZoomAnchor(oldScrollLeft, fx0, ratio, fx1);
+				}
+				if (focalClient.y !== undefined) {
+					const fy0 = (prevFocalClient?.y ?? focalClient.y) - sRect.top;
+					const fy1 = focalClient.y - sRect.top;
+					sd.scrollTop = scrollForZoomAnchor(oldScrollTop, fy0, ratio, fy1);
+				}
 			}
 		}
 		this.host.onZoomApplied();
 		this.updateBadge();
 		if (Math.abs(target - prev) > 1e-4) this.host.onZoomNeedsRender();
+	}
+
+	syncMargin(): void {
+		if (this.zoom === 1) return;
+		const sizer = this.sizerEl ?? this.zoomTargetEl();
+		if (!sizer) return;
+		const marginLeft = this.computeZoomMarginLeft(sizer);
+		if (this.lastZoomMarginLeft !== null && Math.abs(marginLeft - this.lastZoomMarginLeft) < 0.5) return;
+		this.lastZoomMarginLeft = marginLeft;
+		sizer.setCssProps({ marginLeft: `${marginLeft}px` });
+	}
+
+	private computeZoomMarginLeft(sizer: HTMLElement): number {
+		const sd = this.view.scrollDOM;
+		const sdCs = computedStyleOf(sd);
+		const padL = parseFloat(sdCs.paddingLeft) || 0;
+		const padR = parseFloat(sdCs.paddingRight) || 0;
+		const baseWidth = this.zoomBaseSizerWidth ?? sizer.offsetWidth;
+		return zoomedSizerMarginLeft({
+			containerWidth: sd.clientWidth || 0,
+			paddingLeft: padL,
+			paddingRight: padR,
+			baseWidth,
+			zoom: this.zoom,
+			centered: this.zoomBaseCentered,
+		});
 	}
 
 	zoomTargetEl(): HTMLElement | null {
@@ -156,10 +225,23 @@ export class ZoomController {
 		if (!this.zoomSpacer || !this.zoomSpacer.isConnected) {
 			this.zoomSpacer = sd.createDiv({ cls: "pl-zoom-spacer", attr: { "aria-hidden": "true" } });
 		}
-		const w = Math.ceil((target.offsetLeft || 0) + Math.max(target.offsetWidth, (geo?.width ?? 0) + 80) * this.zoom);
-		const h = Math.ceil((target.offsetTop || 0) + Math.max(target.offsetHeight, (geo?.height ?? 0) + 120) * this.zoom);
-		this.zoomSpacer.style.width = `${w}px`;
-		this.zoomSpacer.style.height = `${h}px`;
+		const sdCs = computedStyleOf(sd);
+		const padR = parseFloat(sdCs.paddingRight) || 0;
+		const rightExtra = this.host.hasPageGuide?.() ? 48 : 24;
+		const { width, height } = zoomSpacerSize({
+			offsetLeft: target.offsetLeft || 0,
+			offsetTop: target.offsetTop || 0,
+			targetWidth: target.offsetWidth,
+			targetHeight: target.offsetHeight,
+			geoRight: geo ? (geo.left ?? 0) + geo.width : 0,
+			geoBottom: geo ? (geo.top ?? 0) + geo.height : 0,
+			paddingRight: padR,
+			rightExtra,
+			bottomExtra: 120,
+			zoom: this.zoom,
+		});
+		this.zoomSpacer.style.width = `${width}px`;
+		this.zoomSpacer.style.height = `${height}px`;
 	}
 
 	handleWheel(e: WheelEvent, isUiTarget: (t: EventTarget | null) => boolean): boolean {
@@ -230,17 +312,42 @@ export class ZoomController {
 				sizer.appendChild(this.svg);
 			}
 			sizer.classList.toggle("pl-zoom-target", z !== 1);
-			sizer.setCssProps({
-				"--pl-zoom-scale": z === 1 ? "" : String(z),
-				"--pl-zoom-width": widthLock,
-			});
+			if (z === 1) {
+				this.lastZoomMarginLeft = null;
+				sizer.setCssProps({
+					"--pl-zoom-scale": "",
+					"--pl-zoom-width": "",
+					transform: "",
+					width: "",
+					minWidth: "",
+					maxWidth: "",
+					marginLeft: "",
+				});
+			} else {
+				const marginLeft = this.computeZoomMarginLeft(sizer);
+				this.lastZoomMarginLeft = marginLeft;
+				sizer.setCssProps({
+					"--pl-zoom-scale": String(z),
+					"--pl-zoom-width": widthLock,
+					transform: `scale(${z})`,
+					width: widthLock,
+					minWidth: widthLock,
+					maxWidth: widthLock,
+					marginLeft: `${marginLeft}px`,
+				});
+			}
 			this.svg.setCssProps({ transform: "" });
 		} else {
+			this.lastZoomMarginLeft = null;
 			const cd = this.view.contentDOM;
 			cd.classList?.toggle("pl-zoom-target", z !== 1);
 			cd.setCssProps?.({
 				"--pl-zoom-scale": z === 1 ? "" : String(z),
 				"--pl-zoom-width": widthLock,
+				transform: z === 1 ? "" : `scale(${z})`,
+				width: widthLock,
+				minWidth: widthLock,
+				maxWidth: widthLock,
 			});
 			this.svg.setCssProps({ transform: z === 1 ? "" : `scale(${z})` });
 		}
@@ -250,14 +357,31 @@ export class ZoomController {
 	private resetZoomDom(): void {
 		this.zoom = 1;
 		this.zoomBaseSizerWidth = null;
+		this.zoomBaseCentered = false;
+		this.lastZoomMarginLeft = null;
 		const sizer = this.sizerEl ?? this.zoomTargetEl();
 		if (sizer) {
 			sizer.classList.remove("pl-zoom-target", "pl-zoom-host");
-			sizer.setCssProps({ "--pl-zoom-scale": "", "--pl-zoom-width": "" });
+			sizer.setCssProps({
+				"--pl-zoom-scale": "",
+				"--pl-zoom-width": "",
+				transform: "",
+				width: "",
+				minWidth: "",
+				maxWidth: "",
+				marginLeft: "",
+			});
 		} else {
 			const cd = this.view.contentDOM;
 			cd.classList?.remove("pl-zoom-target");
-			cd.setCssProps?.({ "--pl-zoom-scale": "", "--pl-zoom-width": "" });
+			cd.setCssProps?.({
+				"--pl-zoom-scale": "",
+				"--pl-zoom-width": "",
+				transform: "",
+				width: "",
+				minWidth: "",
+				maxWidth: "",
+			});
 		}
 		this.svg.setCssProps({ transform: "" });
 	}
@@ -271,7 +395,7 @@ export class ZoomController {
 		const leaf = this.view.scrollDOM.closest?.<HTMLElement>(".workspace-leaf-content") ?? null;
 		if (!leaf || typeof leaf.createDiv !== "function") return;
 		if (!this.zoomBadge || !this.zoomBadge.isConnected) {
-			const b = leaf.createDiv({ cls: "pl-zoom-badge", attr: { role: "button", "aria-label": "Zoom auf 100% zurücksetzen" } });
+			const b = leaf.createDiv({ cls: "pl-zoom-badge", attr: { role: "button", "aria-label": "Reset zoom to 100%" } });
 			b.addEventListener("pointerdown", (e) => {
 				e.preventDefault();
 				e.stopPropagation();

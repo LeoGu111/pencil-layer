@@ -4,19 +4,19 @@
  * the Gemini AI assistant.
  */
 import type { EditorView } from "@codemirror/view";
-import { Notice } from "obsidian";
+import { Notice, finishRenderMath, loadMathJax, renderMath } from "obsidian";
 import type { AssistantLaunchOptions } from "./aiAssistant";
-import { docOf, isDomNode, winOf } from "./dom";
+import { computedStyleOf, docOf, isDomNode, winOf } from "./dom";
 import { BBox, bbox } from "./geometry";
-import { formatLatexFormula } from "./mathLatex";
+import { VerticalBand, planMathBarTop, planMathInsertion } from "./mathBar";
+import { formatLatexFormula, isBlockLatex, stripLatexDelimiters } from "./mathLatex";
 import { recognizeMathStrokes, strokesToPngBase64 } from "./mathVision";
 import { Point, Stroke, newId } from "./model";
 import type { PencilSettings } from "./settings";
 import type { XY } from "./shapes";
 import type { InkStore } from "./store";
 import { blockStylusTouch, onTap } from "./tap";
-import { insertionPosForY } from "./tapToType";
-import { readTapLineInfo } from "./tapToTypeView";
+import { readMathInsertionLine } from "./tapToTypeView";
 
 export interface PendingMath {
 	path: string;
@@ -32,14 +32,17 @@ export interface FormulaBarHost {
 	isDestroyed(): boolean;
 	getSettings(): PencilSettings;
 	placeStroke(s: Stroke): XY;
+	shapeBoxOf(s: Stroke): BBox;
 	refreshGeometry(): { width: number } | null;
 	getSvgRect(): DOMRect;
 	effectiveScaleX(): number;
+	effectiveScaleY(): number;
 	openAssistant?: (opts: AssistantLaunchOptions) => void;
 }
 
 export class FormulaBarController {
 	private barEl: HTMLElement | null = null;
+	private previewSeq = 0;
 	private pendingMath: PendingMath | null = null;
 	private buffer: string[] = [];
 	private timer: number | null = null;
@@ -51,6 +54,10 @@ export class FormulaBarController {
 
 	isUiTarget(target: EventTarget | null): boolean {
 		return isDomNode(target, docOf(this.view)) && !!this.barEl && this.barEl.contains(target);
+	}
+
+	onScroll(): void {
+		if (this.barEl?.isConnected) this.positionBar();
 	}
 
 	cancelTimer(): void {
@@ -67,6 +74,7 @@ export class FormulaBarController {
 	}
 
 	clearBar(): void {
+		this.previewSeq++;
 		this.pendingMath = null;
 		this.barEl?.remove();
 		this.barEl = null;
@@ -158,7 +166,9 @@ export class FormulaBarController {
 		const bar = this.ensureBar();
 		if (bar) {
 			bar.empty();
-			bar.createSpan({ cls: "pl-math-status", text: "Formel wird erkannt…" });
+			const controls = bar.createDiv({ cls: "pl-math-controls" });
+			controls.createSpan({ cls: "pl-math-status", text: "Recognizing formula…" });
+			this.positionBar();
 		}
 		const { tex: rawTex, usedVision } = await recognizeMathStrokes(overlayStrokes, box, {
 			provider: settings.mathProvider,
@@ -169,7 +179,7 @@ export class FormulaBarController {
 		if (this.host.isDestroyed() || this.host.getPath() !== path || !this.host.store.isLoaded(path)) return false;
 		if (!rawTex.trim()) {
 			this.clearBar();
-			new Notice("Keine Formel erkannt — tippe auf das Lasso-Menü oder hinterlege einen Gemini API-Key für handschriftliche Formeln.");
+			new Notice("No formula recognized — use the lasso menu or set a Gemini API key for handwritten formulas.");
 			return false;
 		}
 		this.showConfirmBar(
@@ -197,22 +207,127 @@ export class FormulaBarController {
 		return this.barEl;
 	}
 
+	private activeFormulaBox(): BBox | null {
+		if (this.pendingMath) return this.pendingMath.box;
+		const path = this.host.getPath();
+		if (this.buffer.length === 0 || !path || !this.host.store.isLoaded(path)) return null;
+		const ink = this.host.store.get(path);
+		if (!ink) return null;
+		const ids = new Set(this.buffer);
+		let minX = Infinity;
+		let minY = Infinity;
+		let maxX = -Infinity;
+		let maxY = -Infinity;
+		for (const s of ink.strokes) {
+			if (!ids.has(s.id)) continue;
+			const [ox, top] = this.host.placeStroke(s);
+			const b = this.host.shapeBoxOf(s);
+			minX = Math.min(minX, b.minX + ox);
+			minY = Math.min(minY, b.minY + top);
+			maxX = Math.max(maxX, b.maxX + ox);
+			maxY = Math.max(maxY, b.maxY + top);
+		}
+		return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null;
+	}
+
+	private positionBar(): void {
+		const bar = this.barEl;
+		if (!bar || !bar.isConnected) return;
+		const leaf = bar.parentElement;
+		if (!leaf) return;
+		const header = leaf.querySelector<HTMLElement>(":scope > .view-header");
+		const headerBottom = header && header.offsetHeight > 0 ? header.offsetTop + header.offsetHeight : 0;
+		const leafRect = typeof leaf.getBoundingClientRect === "function" ? leaf.getBoundingClientRect() : null;
+		let inlineTitle: VerticalBand | null = null;
+		const titleEl = leaf.querySelector<HTMLElement>(".inline-title");
+		if (titleEl && leafRect && typeof titleEl.getBoundingClientRect === "function") {
+			const cs = computedStyleOf(titleEl);
+			if (cs.display !== "none" && cs.visibility !== "hidden") {
+				const tRect = titleEl.getBoundingClientRect();
+				if (tRect.height > 0) {
+					inlineTitle = { top: tRect.top - leafRect.top, bottom: tRect.bottom - leafRect.top };
+				}
+			}
+		}
+		let formulaRect: VerticalBand | null = null;
+		const box = this.activeFormulaBox();
+		if (box && leafRect) {
+			const svgRect = this.host.getSvgRect();
+			const sy = this.host.effectiveScaleY();
+			if (svgRect.height > 0 || svgRect.top !== 0) {
+				formulaRect = {
+					top: svgRect.top + box.minY * sy - leafRect.top,
+					bottom: svgRect.top + box.maxY * sy - leafRect.top,
+				};
+			}
+		}
+		const top = planMathBarTop({
+			leafHeight: leaf.clientHeight || 0,
+			barHeight: bar.offsetHeight || 48,
+			headerBottom,
+			inlineTitle,
+			formulaRect,
+		});
+		bar.style.top = `${Math.round(top)}px`;
+	}
+
 	private showBufferBar(): void {
 		const bar = this.ensureBar();
 		if (!bar) return;
 		bar.empty();
+		const controls = bar.createDiv({ cls: "pl-math-controls" });
 		const count = this.buffer.length;
-		bar.createSpan({ cls: "pl-math-status", text: `Formel (${count} ${count === 1 ? "Strich" : "Striche"})` });
-		const go = bar.createEl("button", { cls: "mod-cta pl-math-btn", text: "→ LaTeX" });
+		controls.createSpan({ cls: "pl-math-status", text: `Formula (${count} ${count === 1 ? "stroke" : "strokes"})` });
+		const go = controls.createEl("button", { cls: "mod-cta pl-math-btn", text: "→ LaTeX" });
 		onTap(go, () => {
 			this.cancelTimer();
 			void this.flushBuffer();
 		});
-		const cancel = bar.createEl("button", { cls: "pl-math-btn", text: "×" });
+		const cancel = controls.createEl("button", { cls: "pl-math-btn", text: "×" });
 		onTap(cancel, () => {
 			this.clearBuffer();
 			this.clearBar();
 		});
+		this.positionBar();
+	}
+
+	private updatePreview(previewEl: HTMLElement, rawTex: string): void {
+		const tex = stripLatexDelimiters(rawTex);
+		const seq = ++this.previewSeq;
+		if (!tex) {
+			previewEl.replaceChildren();
+			previewEl.classList.add("is-empty");
+			this.positionBar();
+			return;
+		}
+		previewEl.classList.remove("is-empty");
+		const display = isBlockLatex(tex, this.host.getSettings().mathDelimiters);
+		const renderNow = () => {
+			if (this.host.isDestroyed() || seq !== this.previewSeq || !previewEl.isConnected) return;
+			try {
+				if (typeof renderMath === "function") {
+					const mathEl = renderMath(tex, display);
+					previewEl.replaceChildren(mathEl);
+					if (typeof finishRenderMath === "function") void finishRenderMath();
+					this.positionBar();
+					return;
+				}
+			} catch {
+				/* Fall back to raw TeX while editing incomplete expressions. */
+			}
+			previewEl.setText(tex);
+			this.positionBar();
+		};
+		if (typeof loadMathJax === "function") {
+			void loadMathJax().then(renderNow, () => {
+				if (!this.host.isDestroyed() && seq === this.previewSeq && previewEl.isConnected) {
+					previewEl.setText(tex);
+					this.positionBar();
+				}
+			});
+		} else {
+			renderNow();
+		}
 	}
 
 	private showConfirmBar(pending: PendingMath, usedVision: boolean): void {
@@ -225,13 +340,17 @@ export class FormulaBarController {
 		}
 		this.pendingMath = pending;
 		bar.empty();
-		bar.createSpan({ cls: "pl-math-badge", text: usedVision ? "Gemini LaTeX" : "LaTeX" });
-		const input = bar.createEl("input", {
+		const controls = bar.createDiv({ cls: "pl-math-controls" });
+		controls.createSpan({ cls: "pl-math-badge", text: usedVision ? "Gemini LaTeX" : "LaTeX" });
+		const input = controls.createEl("input", {
 			cls: "pl-math-input",
 			type: "text",
 			value: pending.rawTex,
-			attr: { "aria-label": "Erkannte LaTeX-Formel bearbeiten" },
+			attr: { "aria-label": "Edit recognized LaTeX formula" },
 		});
+		const preview = bar.createDiv({ cls: "pl-math-preview", attr: { "aria-live": "polite" } });
+		this.updatePreview(preview, input.value);
+		input.addEventListener("input", () => this.updatePreview(preview, input.value));
 		input.addEventListener("keydown", (e) => {
 			if (e.key === "Enter") {
 				e.preventDefault();
@@ -241,19 +360,20 @@ export class FormulaBarController {
 				this.clearBar();
 			}
 		});
-		const insertBtn = bar.createEl("button", { cls: "mod-cta pl-math-btn", text: "Einfügen" });
+		const insertBtn = controls.createEl("button", { cls: "mod-cta pl-math-btn", text: "Insert" });
 		onTap(insertBtn, () => this.commitPendingMath(input.value));
 		if (this.host.openAssistant) {
-			const geminiBtn = bar.createEl("button", { cls: "pl-math-btn", text: "Gemini" });
+			const geminiBtn = controls.createEl("button", { cls: "pl-math-btn", text: "Gemini" });
 			onTap(geminiBtn, () => {
 				const ink = this.host.store.get(pending.path);
 				const ids = new Set(pending.strokeIds);
 				const src = (ink?.strokes ?? []).filter((s) => ids.has(s.id));
-				if (src.length > 0) this.openGeminiForStrokes(src, "Wandle diese handschriftliche Formel in sauberes Obsidian-LaTeX ($...$ / $$...$$) um.");
+				if (src.length > 0) this.openGeminiForStrokes(src, "Convert this handwritten formula into clean Obsidian LaTeX ($...$ / $$...$$).");
 			});
 		}
-		const cancelBtn = bar.createEl("button", { cls: "pl-math-btn", text: "Behalten" });
+		const cancelBtn = controls.createEl("button", { cls: "pl-math-btn", text: "Keep ink" });
 		onTap(cancelBtn, () => this.clearBar());
+		this.positionBar();
 	}
 
 	private commitPendingMath(rawTex: string): boolean {
@@ -264,7 +384,7 @@ export class FormulaBarController {
 		const settings = this.host.getSettings();
 		const formatted = formatLatexFormula(rawTex, settings.mathDelimiters);
 		if (!formatted) {
-			new Notice("Leere Formel — Handschrift wurde behalten.");
+			new Notice("Empty formula — handwriting kept.");
 			return false;
 		}
 		const ink = this.host.store.get(pending.path);
@@ -273,33 +393,39 @@ export class FormulaBarController {
 		if (removeIds.length > 0) this.host.store.removeStrokes(pending.path, removeIds, newId());
 
 		this.host.refreshGeometry();
-		const rect = this.host.getSvgRect();
-		const sx = this.host.effectiveScaleX();
 		const doc = this.view.state.doc;
 		const sy = this.view.scaleY || 1;
 		const lineH = (this.view.defaultLineHeight || 24) / sy;
-		const lastLine = readTapLineInfo(this.view, doc.lines, rect.left, sx);
+		const lastLine = readMathInsertionLine(this.view, doc.lines);
 		const midY = pending.midY;
-		const targetLine = midY <= lastLine.bottom + lineH * 0.4
-			? doc.lineAt(this.view.lineBlockAtHeight(Math.max(0, midY) * sy).from)
-			: doc.line(doc.lines);
-		const { prefixNewlines, from } = insertionPosForY(midY, lastLine, lineH, targetLine.to, doc.length);
-		const existingLine = doc.lineAt(from);
-		const leading =
-			prefixNewlines > 0
-				? "\n".repeat(prefixNewlines)
-				: existingLine.text.trim().length > 0 && formatted.startsWith("$$")
-					? "\n"
-					: existingLine.length > 0
-						? " "
-						: "";
-		const insert = `${leading}${formatted}`;
+		const targetLineNum =
+			midY <= lastLine.bottom + lineH * 0.4
+				? doc.lineAt(this.view.lineBlockAtHeight(Math.max(0, midY) * sy).from).number
+				: doc.lines;
+		const lineAtY = targetLineNum === doc.lines ? lastLine : readMathInsertionLine(this.view, targetLineNum);
+		const head = this.view.state.selection.main.head;
+		const cursorLineNum = doc.lineAt(head).number;
+		const cursorLine =
+			cursorLineNum === lastLine.number
+				? lastLine
+				: cursorLineNum === lineAtY.number
+					? lineAtY
+					: readMathInsertionLine(this.view, cursorLineNum);
+		const plan = planMathInsertion({
+			formatted,
+			docLength: doc.length,
+			lineHeight: lineH,
+			box: pending.box,
+			lastLine,
+			lineAtY,
+			cursor: { head, line: cursorLine, hasFocus: !!this.view.hasFocus },
+		});
 		this.view.dispatch({
-			changes: { from, to: from, insert },
-			selection: { anchor: from + insert.length },
+			changes: { from: plan.from, to: plan.from, insert: plan.insert },
+			selection: { anchor: plan.anchor },
 			userEvent: "input",
 		});
-		new Notice(`LaTeX eingefügt: ${formatted}`, 2500);
+		new Notice(`LaTeX inserted: ${formatted}`, 2500);
 		return true;
 	}
 

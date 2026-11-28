@@ -228,6 +228,31 @@ interface Geometry {
 	width: number;
 	/** Height from documentTop to the bottom of `.cm-content`. */
 	height: number;
+	/** Overlay Y where Page 1 begins (negative when `.inline-title` is visible above `docTop`, else 0). */
+	guideStartY: number;
+	/** Unzoomed CSS px of scrollable space above `guideStartY` (determines whether top label sits above the border). */
+	guideRoomAbove: number;
+}
+
+
+
+function findInlineTitle(sizerEl: HTMLElement | null): Element | null {
+	const children = sizerEl?.children;
+	if (!children) return null;
+	for (let i = 0; i < children.length; i++) {
+		const c = children[i];
+		if (c.classList?.contains("inline-title")) return c;
+	}
+	return null;
+}
+
+function hasVisibleInlineTitle(sizerEl: HTMLElement | null, docTop: number): boolean {
+	const el = findInlineTitle(sizerEl);
+	if (!el || typeof el.getBoundingClientRect !== "function") return false;
+	const cs = computedStyleOf(el);
+	if (cs.display === "none" || cs.visibility === "hidden") return false;
+	const rect = el.getBoundingClientRect();
+	return rect.height > 0 && rect.width > 0 && rect.top < docTop;
 }
 
 /** Bookkeeping shared by inputs that may turn out to be a Pencil tap. */
@@ -436,8 +461,6 @@ export class InkView implements PluginValue {
 	private hoverAt: XY | null = null;
 	private hoverRaf = 0;
 	private hoverCursor = "";
-	/** [Stage K] Stub space-controls object; replaced by a real SpaceUi when that class lands. */
-	private readonly spaceUi = { isControl: (_target: EventTarget | null): boolean => false };
 
 	constructor(
 		readonly view: EditorView,
@@ -498,12 +521,14 @@ export class InkView implements PluginValue {
 			isDestroyed: () => this.destroyed,
 			getSettings: () => this.host.getSettings(),
 			placeStroke: (s) => this.place(s),
+			shapeBoxOf: (s) => shapeOf(s).box,
 			refreshGeometry: () => {
 				this.applyGeometry(this.readGeometry(this.view));
 				return this.geo;
 			},
 			getSvgRect: () => this.svg.getBoundingClientRect(),
 			effectiveScaleX: () => this.effectiveScaleX(),
+			effectiveScaleY: () => this.effectiveScaleY(),
 			openAssistant: this.host.openAssistant ? (opts) => this.host.openAssistant!(opts) : undefined,
 		});
 		this.tapToType = new TapToTypeController(view, {
@@ -532,6 +557,7 @@ export class InkView implements PluginValue {
 				this.renderSelection();
 			},
 			onZoomNeedsRender: () => this.scheduleRender(),
+			hasPageGuide: () => this.host.getSettings().pageGuide !== "off",
 		});
 		this.zoomCtrl.mountOverlay();
 
@@ -549,6 +575,7 @@ export class InkView implements PluginValue {
 		sd.addEventListener("touchend", this.onTouch, capActive);
 		sd.addEventListener("touchcancel", this.onTouch, capActive);
 		sd.addEventListener("wheel", this.onWheel, capActive);
+		sd.addEventListener("scroll", this.onScroll, { passive: true });
 		sd.addEventListener("click", this.tapToType.onEditorClick);
 		for (const t of SUPPRESSED) sd.addEventListener(t, this.onCompatMouse, capActive);
 
@@ -615,6 +642,7 @@ export class InkView implements PluginValue {
 		sd.removeEventListener("touchend", this.onTouch, true);
 		sd.removeEventListener("touchcancel", this.onTouch, true);
 		sd.removeEventListener("wheel", this.onWheel, true);
+		sd.removeEventListener("scroll", this.onScroll);
 		sd.removeEventListener("click", this.tapToType.onEditorClick);
 		for (const t of SUPPRESSED) sd.removeEventListener(t, this.onCompatMouse, true);
 		this.formulaBar.destroy();
@@ -687,6 +715,7 @@ export class InkView implements PluginValue {
 	private attach(path: string | null): void {
 		this.path = path;
 		this.pageGuides.resetForNote();
+		this.zoomCtrl.resetForNote();
 		const token = ++this.attachToken;
 		if (!path || path === this.deadPath) {
 			this.path = null;
@@ -909,6 +938,7 @@ export class InkView implements PluginValue {
 					this.syncCanvasRoom();
 					this.render(geo);
 					this.geometryGuides.render(!!this.path);
+					this.zoomCtrl.syncMargin();
 					this.zoomCtrl.updateSpacer(this.geo);
 				} finally {
 					this.measuredLineTops = null;
@@ -964,29 +994,46 @@ export class InkView implements PluginValue {
 		const borderT = parseFloat(cs.borderTopWidth) || 0;
 		const hasLiveHeight = (cd.offsetHeight > 0 || parseFloat(cs.height) > 0) && cRect.height > 0;
 		const docTop = hasLiveHeight || z !== 1 ? cRect.top + (borderT + padT) * sy : view.documentTop;
+		const sRect = sd.getBoundingClientRect();
+		const sdCs = computedStyleOf(sd);
+		const sdBorderT = parseFloat(sdCs.borderTopWidth) || 0;
+		const sdScaleX = sd.offsetWidth > 0 && sRect.width > 0 ? sRect.width / sd.offsetWidth : 1;
+		const sdScaleY = sd.offsetHeight > 0 && sRect.height > 0 ? sRect.height / sd.offsetHeight : 1;
+		const scrollOriginTop = sRect.top + sdBorderT * sdScaleY - (sd.scrollTop || 0) * sdScaleY;
 		const sizer = this.zoomCtrl.sizer;
 		if (sizer && this.svg.parentElement === sizer) {
 			const hRect = sizer.getBoundingClientRect();
 			const hCs = computedStyleOf(sizer);
 			const hBorderL = parseFloat(hCs.borderLeftWidth) || 0;
 			const hBorderT = parseFloat(hCs.borderTopWidth) || 0;
+			const hPadT = parseFloat(hCs.paddingTop) || 0;
+			const top = (docTop - hRect.top) / sy - hBorderT;
+			const guideStartY = hasVisibleInlineTitle(sizer, docTop) ? Math.min(0, -top + hPadT) : 0;
+			const page1ScreenTop = docTop + guideStartY * sy;
+			const guideRoomAbove = Number.isFinite(page1ScreenTop - scrollOriginTop)
+				? Math.max(0, (page1ScreenTop - scrollOriginTop) / sy)
+				: 0;
 			return {
 				left: (cRect.left - hRect.left) / sx - hBorderL + padL,
-				top: (docTop - hRect.top) / sy - hBorderT,
+				top,
 				width: Math.max(0, cd.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0)),
 				height: Math.max(0, (cRect.bottom - docTop) / sy),
+				guideStartY,
+				guideRoomAbove,
 			};
 		}
-		const sRect = sd.getBoundingClientRect();
-		const sdScaleX = sd.offsetWidth > 0 && sRect.width > 0 ? sRect.width / sd.offsetWidth : 1;
-		const sdScaleY = sd.offsetHeight > 0 && sRect.height > 0 ? sRect.height / sd.offsetHeight : 1;
 		const baseLeft = sRect.left - sd.scrollLeft * sdScaleX;
 		const baseTop = sRect.top - sd.scrollTop * sdScaleY;
+		const guideRoomAbove = Number.isFinite(docTop - scrollOriginTop)
+			? Math.max(0, (docTop - scrollOriginTop) / sdScaleY)
+			: 0;
 		return {
 			left: (cRect.left - baseLeft) / sdScaleX + padL * (sx / sdScaleX),
 			top: (docTop - baseTop) / sdScaleY,
 			width: Math.max(0, cd.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0)),
 			height: Math.max(0, (cRect.bottom - docTop) / sy),
+			guideStartY: 0,
+			guideRoomAbove,
 		};
 	}
 
@@ -1024,7 +1071,7 @@ export class InkView implements PluginValue {
 	private render(geo: Geometry): void {
 		if (this.destroyed) return;
 		this.applyGeometry(geo);
-		this.pageGuides.render(this.host.getSettings().pageGuide, geo);
+		this.pageGuides.render(this.host.getSettings().pageGuide, geo, this.effectiveScaleX());
 		for (const el of this.pendingLive) el.remove();
 		this.pendingLive = [];
 
@@ -1148,12 +1195,16 @@ export class InkView implements PluginValue {
 		this.zoomCtrl.resetZoom();
 	}
 
-	setZoom(nextZoom: number, focalClient?: { x: number; y: number }, prevFocalClient?: { x: number; y: number }): void {
+	setZoom(nextZoom: number, focalClient?: { x?: number; y?: number }, prevFocalClient?: { x?: number; y?: number }): void {
 		this.zoomCtrl.setZoom(nextZoom, focalClient, prevFocalClient);
 	}
 
 	private readonly onWheel = (e: WheelEvent): void => {
 		this.zoomCtrl.handleWheel(e, (t) => this.isUiTarget(t));
+	};
+
+	private readonly onScroll = (): void => {
+		this.formulaBar.onScroll();
 	};
 
 	/** Client coordinates → overlay coordinates. */
@@ -1339,7 +1390,7 @@ export class InkView implements PluginValue {
 			? nearestGuideEdge([x, y], this.geometryGuides.guideEdges(), 24) : null;
 		const guideOrigin = this.geometryGuides.getOrigin();
 		const compass = tool === "pen" && settings.penShape === "freehand" && settings.compass && guideOrigin
-			? startCompassDrag([x, y], guideOrigin, settings.compassRadius, 22) : null;
+			? startCompassDrag([x, y], guideOrigin, this.geometryGuides.compassRadius(settings), 22) : null;
 		const shape = edge ? "line" : tool === "pen" ? settings.penShape : "freehand";
 		const geometry: DrawGeometry | null = compass ? { kind: "compass", drag: compass } : shape === "freehand" ? null : {
 			kind: "shape", shape, start: edge ? projectToInfiniteEdge([x, y], edge) : [x, y], edge, end: null,

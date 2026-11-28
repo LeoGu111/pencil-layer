@@ -13,7 +13,11 @@ export interface PageGuideGeometry {
 	left: number;
 	width: number;
 	height: number;
+	guideStartY: number;
+	guideRoomAbove: number;
 }
+
+const GUIDE_TOP_LABEL_CLEARANCE = 16;
 
 export class PageGuidesController {
 	readonly group: SVGGElement;
@@ -90,17 +94,24 @@ export class PageGuidesController {
 		}
 	}
 
-	render(fmt: PageGuideFormat, geo: PageGuideGeometry): void {
+	render(fmt: PageGuideFormat, geo: PageGuideGeometry, effectiveScaleX = 1): void {
 		const sd = this.view.scrollDOM;
 		const doc = docOf(this.view);
-		const visW = Math.round(sd.clientWidth || geo.width);
+		const sRect = typeof sd.getBoundingClientRect === "function" ? sd.getBoundingClientRect() : null;
+		const sdScaleX = sd.offsetWidth > 0 && sRect && sRect.width > 0 ? sRect.width / sd.offsetWidth : 1;
+		const sx = effectiveScaleX || 1;
+		const visW = Math.round(sd.clientWidth > 0 ? (sd.clientWidth * sdScaleX) / sx : geo.width);
 		const leftMargin = Math.max(0, Math.round(geo.left));
-		const key = `${fmt}:${Math.round(geo.width)}x${Math.round(geo.height)}:${visW}:${leftMargin}`;
+		const startKey = Math.round(geo.guideStartY);
+		const labelAbove = geo.guideRoomAbove >= GUIDE_TOP_LABEL_CLEARANCE;
+		const key = `${fmt}:${Math.round(geo.width)}x${Math.round(geo.height)}:${visW}:${leftMargin}:${startKey}:${labelAbove ? 1 : 0}`;
 		if (key === this.pageGuideKey) return;
 		this.pageGuideKey = key;
 		this.group.replaceChildren();
-		const layout = buildPageGuideLayout(fmt, geo.width, geo.height, Math.max(200, visW - leftMargin));
+		const layout = buildPageGuideLayout(fmt, geo.width, geo.height, Math.max(200, visW - leftMargin), geo.guideStartY);
 		if (!layout) return;
+		const startY = layout.startY;
+		const endY = layout.endY;
 		const totalH = layout.totalHeight;
 		const sheetW = layout.sheetWidth;
 		const paperLeft = layout.paperLeftX;
@@ -111,7 +122,7 @@ export class PageGuidesController {
 		if (leftOuterW > 4) {
 			const leftShade = svgEl(doc, "rect", "pl-guide-overflow");
 			leftShade.setAttribute("x", String(-leftMargin));
-			leftShade.setAttribute("y", "0");
+			leftShade.setAttribute("y", String(startY));
 			leftShade.setAttribute("width", String(leftOuterW));
 			leftShade.setAttribute("height", String(totalH));
 			this.group.appendChild(leftShade);
@@ -120,7 +131,7 @@ export class PageGuidesController {
 		if (rightShadeW > 2) {
 			const shade = svgEl(doc, "rect", "pl-guide-overflow");
 			shade.setAttribute("x", String(paperRight));
-			shade.setAttribute("y", "0");
+			shade.setAttribute("y", String(startY));
 			shade.setAttribute("width", String(rightShadeW));
 			shade.setAttribute("height", String(totalH));
 			this.group.appendChild(shade);
@@ -135,19 +146,25 @@ export class PageGuidesController {
 			this.group.appendChild(l);
 		};
 		// Outer paper borders (exact DIN A4 = 21 cm, A3 = 29.7 cm, etc.)
-		addLine("pl-guide-line pl-guide-paper", paperLeft, 0, paperLeft, totalH);
-		addLine("pl-guide-line pl-guide-paper", paperRight, 0, paperRight, totalH);
-		addLine("pl-guide-line pl-guide-paper", paperLeft, 0, paperRight, 0);
-		// Subtle inner print margin lines (Druckrand: 1 cm inside left & right edges)
-		addLine("pl-guide-line pl-guide-print-margin", 0, 0, 0, totalH);
-		addLine("pl-guide-line pl-guide-print-margin", sheetW, 0, sheetW, totalH);
+		addLine("pl-guide-line pl-guide-paper", paperLeft, startY, paperLeft, endY);
+		addLine("pl-guide-line pl-guide-paper", paperRight, startY, paperRight, endY);
+		addLine("pl-guide-line pl-guide-paper", paperLeft, startY, paperRight, startY);
+		// Subtle inner print margin lines (1 cm inside left & right edges)
+		addLine("pl-guide-line pl-guide-print-margin", 0, startY, 0, endY);
+		addLine("pl-guide-line pl-guide-print-margin", sheetW, startY, sheetW, endY);
 
 		const paperWCm = Math.round((layout.paperWidth / PX_PER_CM) * 10) / 10;
 		const marginCm = Math.round((layout.marginPx / PX_PER_CM) * 10) / 10;
 		const topLabel = svgEl(doc, "text", "pl-guide-label");
-		topLabel.setAttribute("x", "8");
-		topLabel.setAttribute("y", "14");
-		topLabel.textContent = `${layout.metrics.label} (${paperWCm} cm · Druckrand ${marginCm} cm) · Seite 1`;
+		if (labelAbove) {
+			topLabel.setAttribute("x", "8");
+			topLabel.setAttribute("y", String(startY - 6));
+		} else {
+			topLabel.setAttribute("x", String(layout.labelRightX));
+			topLabel.setAttribute("y", String(startY + 14));
+			topLabel.setAttribute("text-anchor", "end");
+		}
+		topLabel.textContent = `${layout.metrics.label} (${paperWCm} cm · margin ${marginCm} cm) · Page 1`;
 		this.group.appendChild(topLabel);
 
 		layout.horizontalBreaks.forEach((y, idx) => {
@@ -155,15 +172,15 @@ export class PageGuidesController {
 
 			const label = svgEl(doc, "text", "pl-guide-label");
 			label.setAttribute("x", String(layout.labelRightX));
-			label.setAttribute("y", String(Math.max(14, y - 6)));
+			label.setAttribute("y", String(Math.max(startY + 14, y - 6)));
 			label.setAttribute("text-anchor", "end");
-			label.textContent = `${layout.metrics.label} · Ende Seite ${idx + 1}`;
+			label.textContent = `${layout.metrics.label} · End of page ${idx + 1}`;
 			this.group.appendChild(label);
 
 			const nextLabel = svgEl(doc, "text", "pl-guide-label");
 			nextLabel.setAttribute("x", "8");
 			nextLabel.setAttribute("y", String(y + 15));
-			nextLabel.textContent = `${layout.metrics.label} · Seite ${idx + 2}`;
+			nextLabel.textContent = `${layout.metrics.label} · Page ${idx + 2}`;
 			this.group.appendChild(nextLabel);
 		});
 	}

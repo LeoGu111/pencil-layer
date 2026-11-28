@@ -27,7 +27,8 @@ export function winOf(view: ViewDomLike): Window {
 export function computedStyleOf(el: Element, fallbackDoc?: Document): CSSStyleDeclaration {
 	const win = (el.ownerDocument ?? fallbackDoc)?.defaultView;
 	if (win && typeof win.getComputedStyle === "function") return win.getComputedStyle(el);
-	return getComputedStyle(el);
+	if (typeof getComputedStyle === "function") return getComputedStyle(el);
+	return {} as CSSStyleDeclaration;
 }
 
 export function svgEl<K extends keyof SVGElementTagNameMap>(doc: Document, tag: K, cls?: string): SVGElementTagNameMap[K] {

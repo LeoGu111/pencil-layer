@@ -6,10 +6,11 @@
 import { Annotation } from "@codemirror/state";
 import type { EditorView, ViewUpdate } from "@codemirror/view";
 import { docOf, isDomNode, winOf } from "./dom";
+import type { MathInsertionLine } from "./mathBar";
 import type { PencilSettings } from "./settings";
 import type { XY } from "./shapes";
 import { TapLineInfo, TapPaddingRange, isPureTapPadding, isUnusedTapPadding, planTapToType } from "./tapToType";
-import { unzoomedLineTop } from "./textHighlightView";
+import { overlayOrigin, unzoomedLineTop } from "./textHighlightView";
 
 export const tapCleanupAnnotation = Annotation.define<boolean>();
 
@@ -27,16 +28,53 @@ export interface TapToTypeHost {
 	effectiveScaleX(): number;
 }
 
-export function readTapLineInfo(view: EditorView, lineNumber: number, svgLeft: number, sx: number): TapLineInfo {
+export function textLineBounds(view: EditorView, lineNumber: number): { top: number; bottom: number } {
 	const doc = view.state.doc;
 	const line = doc.line(lineNumber);
 	const sy = view.scaleY || 1;
-	const block = view.lineBlockAt(line.from);
 	const top = unzoomedLineTop(view, line.from);
-	const height = (block.bottom - block.top) / sy;
-	const endCoords = view.coordsAtPos?.(line.to);
+	const vp = view.viewport;
+	if (vp && line.from >= vp.from && line.from <= vp.to && typeof view.domAtPos === "function") {
+		try {
+			const { node } = view.domAtPos(line.from, 1);
+			const el = (node.nodeType === 1 ? (node as Element) : node.parentElement)?.closest?.(".cm-line");
+			if (el && view.contentDOM.contains(el)) {
+				const r = el.getBoundingClientRect();
+				if (r.height > 0 || r.width > 0) {
+					const o = overlayOrigin(view);
+					return { top: (r.top - o.y) / o.sy, bottom: (r.bottom - o.y) / o.sy };
+				}
+			}
+		} catch {
+			/* fall back to heightMap */
+		}
+	}
+	const block = view.lineBlockAt(line.from);
+	let height = (block.bottom - block.top) / sy;
+	if (Array.isArray(block.type)) {
+		const parts = block.type as readonly { top: number; bottom: number; widget?: unknown }[];
+		let textBottom = block.top;
+		for (const p of parts) {
+			if (!p.widget) textBottom = Math.max(textBottom, p.bottom);
+		}
+		if (textBottom > block.top) height = (textBottom - block.top) / sy;
+	}
+	return { top, bottom: top + height };
+}
+
+export function readTapLineInfo(view: EditorView, lineNumber: number, svgLeft: number, sx: number): TapLineInfo {
+	const doc = view.state.doc;
+	const line = doc.line(lineNumber);
+	const { top, bottom } = textLineBounds(view, lineNumber);
+	const endCoords = typeof view.coordsAtPos === "function" ? view.coordsAtPos(line.to) : null;
 	const lineEndX = endCoords ? Math.max(0, (endCoords.right - svgLeft) / sx) : 0;
-	return { top, bottom: top + height, lineTo: line.to, lineEndX };
+	return { top, bottom, lineTo: line.to, lineEndX };
+}
+
+export function readMathInsertionLine(view: EditorView, lineNumber: number): MathInsertionLine {
+	const line = view.state.doc.line(lineNumber);
+	const { top, bottom } = textLineBounds(view, lineNumber);
+	return { number: line.number, from: line.from, to: line.to, text: line.text, top, bottom };
 }
 
 export class TapToTypeController {
@@ -119,7 +157,7 @@ export class TapToTypeController {
 	};
 
 	onViewUpdate(u: ViewUpdate): void {
-		if (u.transactions.some((tr) => tr.annotation(tapCleanupAnnotation))) return;
+		if (u.transactions?.some((tr) => tr.annotation(tapCleanupAnnotation))) return;
 		const pad = this.pendingPad;
 		if (!pad) return;
 

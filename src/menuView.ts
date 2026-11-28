@@ -171,7 +171,7 @@ export class SelectionMenuController {
 		this.item(el, "palette", "Color", () => this.setColorsOpen(true), "pl-menu-sub");
 		this.item(el, "fx", "To LaTeX", () => this.host.onToLatex());
 		if (this.host.canAskAssistant()) {
-			this.item(el, "sparkles", "Frag KI", () => this.host.onAskGemini());
+			this.item(el, "sparkles", "Ask AI", () => this.host.onAskGemini());
 		}
 		this.item(el, "camera", "Screenshot", () => this.host.onScreenshot());
 	}

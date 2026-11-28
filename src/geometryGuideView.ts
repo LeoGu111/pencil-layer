@@ -45,6 +45,8 @@ export class GeometryGuideController {
 		| null = null;
 	private readonly touches = new Map<number, XY>();
 	private pinchStart: { origin: XY; angle: number; radius: number; a: XY; b: XY; idA: number; idB: number } | null = null;
+	/** Transient angle/radius while rotating/resizing a guide; persisted once on pointer end. */
+	private draft: { rulerAngle?: number; setSquareAngle?: number; compassRadius?: number } | null = null;
 
 	constructor(
 		private readonly view: EditorView,
@@ -90,6 +92,10 @@ export class GeometryGuideController {
 	}
 
 	destroy(): void {
+		this.draft = null;
+		this.drag = null;
+		this.pinchStart = null;
+		this.touches.clear();
 		for (const el of [this.outline, this.grip]) {
 			el.removeEventListener("pointerdown", this.onDown);
 			el.removeEventListener("pointermove", this.onMove);
@@ -114,10 +120,33 @@ export class GeometryGuideController {
 		return !!this.drag || !!this.pinchStart;
 	}
 
+	rulerAngle(settings: PencilSettings): number {
+		return this.draft?.rulerAngle ?? settings.rulerAngle;
+	}
+
+	setSquareAngle(settings: PencilSettings): number {
+		return this.draft?.setSquareAngle ?? settings.setSquareAngle;
+	}
+
+	compassRadius(settings: PencilSettings): number {
+		return this.draft?.compassRadius ?? settings.compassRadius;
+	}
+
+	private commitDraft(): void {
+		const draft = this.draft;
+		if (!draft) return;
+		this.draft = null;
+		this.host.updateSettings?.(draft);
+	}
+
 	syncOriginForSettings(geo: { top: number; width: number }, sy: number): void {
 		const { ruler, setSquare, compass } = this.host.getSettings();
 		if (!ruler && !setSquare && !compass) {
 			this.origin = null;
+			this.draft = null;
+			this.drag = null;
+			this.pinchStart = null;
+			this.touches.clear();
 			return;
 		}
 		if (!this.origin) {
@@ -131,8 +160,8 @@ export class GeometryGuideController {
 	guideEdges(): GuideEdge[] {
 		const settings = this.host.getSettings();
 		if (!this.origin) return [];
-		if (settings.ruler) return rulerGeometry(this.origin, settings.rulerAngle, RULER_HALF_LENGTH, RULER_HALF_THICKNESS).edges;
-		if (settings.setSquare) return setSquareEdges(this.origin, settings.setSquareAngle, this.halfSize());
+		if (settings.ruler) return rulerGeometry(this.origin, this.rulerAngle(settings), RULER_HALF_LENGTH, RULER_HALF_THICKNESS).edges;
+		if (settings.setSquare) return setSquareEdges(this.origin, this.setSquareAngle(settings), this.halfSize());
 		return [];
 	}
 
@@ -186,7 +215,7 @@ export class GeometryGuideController {
 
 		if (activeKind === "compass") {
 			const [x, y] = origin;
-			const r = settings.compassRadius;
+			const r = this.compassRadius(settings);
 			this.outline.setAttribute("d", `M ${x - r} ${y} a ${r} ${r} 0 0 1 ${2 * r} 0 a ${r} ${r} 0 0 1 ${-2 * r} 0 Z M ${x} ${y} h ${r}`);
 			let ticks = "";
 			for (let i = 0; i < 24; i++) {
@@ -206,15 +235,16 @@ export class GeometryGuideController {
 			badge.setAttribute("text-anchor", "middle");
 			badge.textContent = `r = ${cm} cm`;
 			this.labels.appendChild(badge);
-			addActionBtn(this.resetBtn, x - 26, y - r - 18, "R", "Standard-Radius");
-			addActionBtn(this.closeBtn, x + 26, y - r - 18, "×", "Zirkel schließen");
+			addActionBtn(this.resetBtn, x - 26, y - r - 18, "R", "Reset radius");
+			addActionBtn(this.closeBtn, x + 26, y - r - 18, "×", "Close compass");
 			return;
 		}
 
 		if (activeKind === "ruler") {
-			const geom = rulerGeometry(origin, settings.rulerAngle, RULER_HALF_LENGTH, RULER_HALF_THICKNESS);
+			const rulerAngle = this.rulerAngle(settings);
+			const geom = rulerGeometry(origin, rulerAngle, RULER_HALF_LENGTH, RULER_HALF_THICKNESS);
 			const [tl, tr, br, bl] = geom.corners;
-			const rad = (settings.rulerAngle * Math.PI) / 180;
+			const rad = (rulerAngle * Math.PI) / 180;
 			const cos = Math.cos(rad);
 			const sin = Math.sin(rad);
 			const pt = (lx: number, ly: number): XY => [origin[0] + lx * cos - ly * sin, origin[1] + lx * sin + ly * cos];
@@ -242,7 +272,7 @@ export class GeometryGuideController {
 					num.setAttribute("x", lp[0].toFixed(1));
 					num.setAttribute("y", lp[1].toFixed(1));
 					num.setAttribute("text-anchor", "middle");
-					num.setAttribute("transform", `rotate(${settings.rulerAngle} ${lp[0].toFixed(1)} ${lp[1].toFixed(1)})`);
+					num.setAttribute("transform", `rotate(${rulerAngle} ${lp[0].toFixed(1)} ${lp[1].toFixed(1)})`);
 					num.textContent = String(mm / 10);
 					this.labels.appendChild(num);
 				}
@@ -254,8 +284,8 @@ export class GeometryGuideController {
 			angleText.setAttribute("x", anglePos[0].toFixed(1));
 			angleText.setAttribute("y", anglePos[1].toFixed(1));
 			angleText.setAttribute("text-anchor", "middle");
-			angleText.setAttribute("transform", `rotate(${settings.rulerAngle} ${anglePos[0].toFixed(1)} ${anglePos[1].toFixed(1)})`);
-			angleText.textContent = `${Math.round(settings.rulerAngle)}°`;
+			angleText.setAttribute("transform", `rotate(${rulerAngle} ${anglePos[0].toFixed(1)} ${anglePos[1].toFixed(1)})`);
+			angleText.textContent = `${Math.round(rulerAngle)}°`;
 			this.labels.appendChild(angleText);
 
 			const movePos = pt(-RULER_HALF_LENGTH + 26, 0);
@@ -266,14 +296,15 @@ export class GeometryGuideController {
 
 			const resetPos = pt(-52, RULER_HALF_THICKNESS + 18);
 			const closePos = pt(52, RULER_HALF_THICKNESS + 18);
-			addActionBtn(this.resetBtn, resetPos[0], resetPos[1], "0°", "Winkel auf 0° setzen");
-			addActionBtn(this.closeBtn, closePos[0], closePos[1], "×", "Lineal schließen");
+			addActionBtn(this.resetBtn, resetPos[0], resetPos[1], "0°", "Reset angle to 0°");
+			addActionBtn(this.closeBtn, closePos[0], closePos[1], "×", "Close ruler");
 			return;
 		}
 
 		// Set square (Geodreieck)
+		const setSquareAngle = this.setSquareAngle(settings);
 		const half = this.halfSize();
-		const edges = setSquareEdges(origin, settings.setSquareAngle, half);
+		const edges = setSquareEdges(origin, setSquareAngle, half);
 		const [a, b, c] = edges.map(([from]) => from);
 		const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
 		const dx = (b[0] - a[0]) / length;
@@ -295,7 +326,7 @@ export class GeometryGuideController {
 				num.setAttribute("x", lx.toFixed(1));
 				num.setAttribute("y", ly.toFixed(1));
 				num.setAttribute("text-anchor", "middle");
-				num.setAttribute("transform", `rotate(${settings.setSquareAngle} ${lx.toFixed(1)} ${ly.toFixed(1)})`);
+				num.setAttribute("transform", `rotate(${setSquareAngle} ${lx.toFixed(1)} ${ly.toFixed(1)})`);
 				num.textContent = String(mm / 10);
 				this.labels.appendChild(num);
 			}
@@ -312,10 +343,10 @@ export class GeometryGuideController {
 		badge.setAttribute("x", String(cx));
 		badge.setAttribute("y", String(cy - 20));
 		badge.setAttribute("text-anchor", "middle");
-		badge.textContent = `${Math.round(settings.setSquareAngle)}°`;
+		badge.textContent = `${Math.round(setSquareAngle)}°`;
 		this.labels.appendChild(badge);
-		addActionBtn(this.resetBtn, c[0] - 24, c[1] + 18, "0°", "Geodreieck auf 0° setzen");
-		addActionBtn(this.closeBtn, c[0] + 24, c[1] + 18, "×", "Geodreieck schließen");
+		addActionBtn(this.resetBtn, c[0] - 24, c[1] + 18, "0°", "Reset set square to 0°");
+		addActionBtn(this.closeBtn, c[0] + 24, c[1] + 18, "×", "Close set square");
 	}
 
 	private halfSize(): number {
@@ -338,11 +369,11 @@ export class GeometryGuideController {
 		if (this.touches.size === 2) {
 			const entries = [...this.touches.entries()];
 			const s = this.host.getSettings();
-			const angle = s.ruler ? s.rulerAngle : s.setSquareAngle;
+			const angle = s.ruler ? this.rulerAngle(s) : this.setSquareAngle(s);
 			this.pinchStart = {
 				origin: [...this.origin] as XY,
 				angle,
-				radius: s.compassRadius,
+				radius: this.compassRadius(s),
 				idA: entries[0][0],
 				a: entries[0][1],
 				idB: entries[1][0],
@@ -370,7 +401,7 @@ export class GeometryGuideController {
 			return;
 		}
 		const startPointerAngle = (Math.atan2(y - this.origin[1], x - this.origin[0]) * 180) / Math.PI;
-		const startAngle = s.ruler ? s.rulerAngle : s.setSquareAngle;
+		const startAngle = s.ruler ? this.rulerAngle(s) : this.setSquareAngle(s);
 		this.drag = { mode: "rotate", id: event.pointerId, startAngle, startPointerAngle };
 	};
 
@@ -390,11 +421,11 @@ export class GeometryGuideController {
 				const tf = twoFingerGuideTransform(p.origin, p.angle, p.a, p.b, curA, curB, 3);
 				this.origin = tf.origin;
 				const s = this.host.getSettings();
-				if (s.ruler) this.host.updateSettings?.({ rulerAngle: tf.angle });
-				else if (s.setSquare) this.host.updateSettings?.({ setSquareAngle: tf.angle });
+				if (s.ruler) this.draft = { rulerAngle: tf.angle };
+				else if (s.setSquare) this.draft = { setSquareAngle: tf.angle };
 				else if (s.compass) {
 					const nextR = Math.max(40, Math.min(200, Math.round(p.radius * tf.scaleRatio)));
-					this.host.updateSettings?.({ compassRadius: nextR });
+					this.draft = { compassRadius: nextR };
 				}
 				this.render(true);
 			}
@@ -411,27 +442,33 @@ export class GeometryGuideController {
 		} else if (drag.mode === "rotate") {
 			const curAng = (Math.atan2(y - this.origin[1], x - this.origin[0]) * 180) / Math.PI;
 			const nextAng = snapGuideAngle(drag.startAngle + (curAng - drag.startPointerAngle), 3);
-			if (s.ruler) this.host.updateSettings?.({ rulerAngle: nextAng });
-			else if (s.setSquare) this.host.updateSettings?.({ setSquareAngle: nextAng });
+			if (s.ruler) this.draft = { rulerAngle: nextAng };
+			else if (s.setSquare) this.draft = { setSquareAngle: nextAng };
 			this.render(true);
 		} else if (drag.mode === "radius") {
 			const nextR = Math.max(40, Math.min(200, Math.round(Math.hypot(x - this.origin[0], y - this.origin[1]))));
-			this.host.updateSettings?.({ compassRadius: nextR });
+			this.draft = { compassRadius: nextR };
 			this.render(true);
 		}
 	};
 
 	private readonly onEnd = (event: PointerEvent): void => {
+		const wasPinching = this.pinchStart !== null;
+		const wasDragging = this.drag?.id === event.pointerId;
 		this.touches.delete(event.pointerId);
 		if (this.touches.size < 2) this.pinchStart = null;
-		if (this.drag?.id === event.pointerId) this.drag = null;
+		if (wasDragging) this.drag = null;
+		if ((wasPinching && !this.pinchStart) || (wasDragging && !this.drag)) {
+			this.commitDraft();
+		}
 	};
 
 	private readonly onResetDown = (event: PointerEvent): void => {
 		event.preventDefault();
 		event.stopPropagation();
+		this.draft = null;
 		const s = this.host.getSettings();
-		if (s.ruler) this.host.updateSettings?.({ rulerAngle: s.rulerAngle === 0 ? 90 : 0 });
+		if (s.ruler) this.host.updateSettings?.({ rulerAngle: 0 });
 		else if (s.setSquare) this.host.updateSettings?.({ setSquareAngle: 0 });
 		else if (s.compass) this.host.updateSettings?.({ compassRadius: 100 });
 	};
@@ -439,6 +476,10 @@ export class GeometryGuideController {
 	private readonly onCloseDown = (event: PointerEvent): void => {
 		event.preventDefault();
 		event.stopPropagation();
+		this.draft = null;
+		this.drag = null;
+		this.pinchStart = null;
+		this.touches.clear();
 		this.host.updateSettings?.({ ruler: false, setSquare: false, compass: false });
 	};
 }
