@@ -825,7 +825,7 @@ class InkPagesSettingTab extends PluginSettingTab {
 		return [
 			{
 				name: "Show ink toolbar on this device",
-				desc: "Floating toolbar over the note (drag it by its grip, tap the grip to collapse or expand, hold or right-click it to snap to a preset position). Stored per device (default: shown). On desktop without \"Mouse draws\" it is the slim toolbar: Undo, Redo, Select, Show/Hide ink.",
+				desc: "Floating toolbar over the note (drag it by its grip, tap the grip to collapse or expand, hold or right-click it to snap to a preset position). Stored per device (default: shown). On desktop without \"Mouse draws\" it is the slim toolbar: Undo, Redo, Draw with mouse, Select, Show/Hide ink, More.",
 				control: { type: "toggle", key: "toolbarVisible" },
 			},
 			{
@@ -834,13 +834,18 @@ class InkPagesSettingTab extends PluginSettingTab {
 			},
 			{
 				name: "Include ink in PDF export (this device)",
-				desc: "Draw the ink in Obsidian's \"Export to PDF\". The commands \"Export to PDF with ink\" / \"without ink\" set this and start the export.",
+				desc: "Draw the ink in Obsidian's \"Export to PDF\". The one-off commands \"Export to PDF with ink\" / \"without ink\" leave this setting unchanged.",
 				control: { type: "toggle", key: "includeInkInPdf" },
 			},
 			{
 				name: "Page boundary guides (A4 / A3)",
 				desc: "Shows dashed sheet limits (right edge and page breaks) matching PDF export dimensions so drawings stay cleanly on each page.",
 				control: { type: "dropdown", key: "pageGuide", options: pageGuideOptions },
+			},
+			{
+				name: "Tap empty space to type (this device)",
+				desc: "Tapping open space inserts temporary line/space padding so you can start typing at that spot; unused padding is removed automatically if you move away or draw without typing.",
+				control: { type: "toggle", key: "tapToType" },
 			},
 			{
 				name: "Default export style",

@@ -699,7 +699,7 @@ describe("free drawing without Ink spaces", () => {
 			selectionToolActive: () => false,
 		};
 		const ink = new InkView(view as unknown as EditorView, host as unknown as InkHost);
-		const gGuides = elements[1];
+		const gGuides = elements.find((e) => e.setAttribute.mock.calls.some(([k, v]) => k === "class" && v === "pl-guides"))!;
 		const guideChildren: TestElement[] = [];
 		gGuides.appendChild.mockImplementation((el: TestElement) => {
 			guideChildren.push(el);
