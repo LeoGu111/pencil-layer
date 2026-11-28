@@ -1236,7 +1236,6 @@
 }
 .pl-reading-slice-svg {
 	overflow: hidden !important;
-	mix-blend-mode: multiply;
 }
 .print .markdown-preview-view:has(.pl-reading-room) {
 	padding-bottom: 0 !important;
