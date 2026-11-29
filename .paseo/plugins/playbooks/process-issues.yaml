@@ -16,7 +16,11 @@ inputs:
   max_issues:
     type: number
     default: 5
-    description: Maximum number of open issues to process in this batch
+    description: Maximum number of open issues to process in this batch (ignored when all_at_once is true)
+  all_at_once:
+    type: boolean
+    default: false
+    description: Process all qualifying open issues (up to 50) simultaneously instead of capping at max_issues and running 2 at a time
   base_branch:
     type: string
     default: main
@@ -46,8 +50,11 @@ steps:
     role:
       name: issue_lister
       prompt: |
-        List up to {{ inputs.max_issues }} open GitHub issues in `LeoGu111/pencil-layer` (label filter: `{{ inputs.label }}`) that are ready for automated resolution and do not already have an open pull request.
-    inputs: [label, max_issues]
+        List qualifying open GitHub issues in `LeoGu111/pencil-layer` (label filter: `{{ inputs.label }}`) that do not already have an open pull request.
+        - `all_at_once`: `{{ inputs.all_at_once }}`
+        - `max_issues`: `{{ inputs.max_issues }}`
+        When `all_at_once` is `true`, ignore `max_issues` and include all qualifying open issues (up to 50). Otherwise take at most `max_issues` issues.
+    inputs: [label, max_issues, all_at_once]
     outputs:
       items: { type: list, description: "Ready GitHub issues: [{number, title}]" }
       count: { type: number, description: Number of issues selected for this batch }
@@ -59,6 +66,8 @@ steps:
     short_title: Solve issues
     description: Runs issue-to-merge in parallel (up to 2 active worktrees) for each discovered GitHub issue.
     needs: [fetch_issues]
+    when:
+      all_at_once: false
     inputs:
       items: "{{ steps.fetch_issues.outputs.items }}"
       base_branch: "{{ playbook.inputs.base_branch }}"
@@ -73,6 +82,32 @@ steps:
         merge_method: "{{ inputs.merge_method }}"
       workspace_name: "Issue #{{ item.number }}: {{ item.title }}"
       max_active: 2
+      cancel_children: true
+    on:
+      some_failed: complete
+    timeout: 6h
+
+  - id: solve_issues_all
+    title: Solve and merge all issues at once
+    short_title: Solve all
+    description: Runs issue-to-merge simultaneously (up to 50 active worktrees) for all discovered GitHub issues.
+    needs: [fetch_issues]
+    when:
+      all_at_once: true
+    inputs:
+      items: "{{ steps.fetch_issues.outputs.items }}"
+      base_branch: "{{ playbook.inputs.base_branch }}"
+      merge_method: "{{ playbook.inputs.merge_method }}"
+    fanout:
+      playbook: issue-to-merge
+      items: "{{ inputs.items }}"
+      key: "issue-{{ item.number }}"
+      inputs:
+        issue_number: "{{ item.number }}"
+        base_branch: "{{ inputs.base_branch }}"
+        merge_method: "{{ inputs.merge_method }}"
+      workspace_name: "Issue #{{ item.number }}: {{ item.title }}"
+      max_active: 50
       cancel_children: true
     on:
       some_failed: complete

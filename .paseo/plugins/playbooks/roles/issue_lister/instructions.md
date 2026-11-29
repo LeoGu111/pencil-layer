@@ -8,7 +8,7 @@ Steps:
 3. Exclude any issue that:
    - has any of the labels: `wontfix`, `manual`, `do-not-automate`, `needs-human`, `blocked`, or `duplicate`;
    - is already referenced by an open PR (via `Closes #N`, `Fixes #N`, `Resolves #N`, or a branch name containing `issue/<N>` or `issue-<N>`).
-4. Sort the remaining issues by ascending issue number and take at most `max_issues` items.
+4. Sort the remaining issues by ascending issue number. If `all_at_once` is `true`, include all remaining issues (up to 50); otherwise take at most `max_issues` items.
 5. Build a flat JSON array string of objects with `number` (integer) and `title` (string, trimmed to at most 80 characters without newlines), for example:
    `[{"number":1,"title":"Fix Gemini model IDs"},{"number":3,"title":"Fix settings migration"}]`
    If no issues qualify, return `"[]"`.
