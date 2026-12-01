@@ -71,6 +71,7 @@ function appendPaperPattern(
 
 export class PageGuidesController {
 	readonly group: SVGGElement;
+	paperTopEdge: SVGLineElement | null = null;
 	private pageGuideKey = "";
 	pageCount = 1;
 	private lastBottomPad = -1;
@@ -158,6 +159,7 @@ export class PageGuidesController {
 		if (key === this.pageGuideKey) return;
 		this.pageGuideKey = key;
 		this.group.replaceChildren();
+		this.paperTopEdge = null;
 		const layout = buildPageGuideLayout(fmt, geo.width, geo.guideStartY + this.pageCount * (pageGuideMetrics(fmt)?.height ?? 0), Math.max(200, visW - leftMargin), geo.guideStartY);
 
 		if (paperTemplate !== "none") {
@@ -203,11 +205,12 @@ export class PageGuidesController {
 			l.setAttribute("x2", String(x2));
 			l.setAttribute("y2", String(y2));
 			this.group.appendChild(l);
+			return l;
 		};
 		// Outer paper borders (exact DIN A4 = 21 cm, A3 = 29.7 cm, etc.)
 		addLine("pl-guide-line pl-guide-paper", paperLeft, startY, paperLeft, endY);
 		addLine("pl-guide-line pl-guide-paper", paperRight, startY, paperRight, endY);
-		addLine("pl-guide-line pl-guide-paper", paperLeft, startY, paperRight, startY);
+		this.paperTopEdge = addLine("pl-guide-line pl-guide-paper", paperLeft, startY, paperRight, startY);
 		addLine("pl-guide-line pl-guide-paper", paperLeft, endY, paperRight, endY);
 		// Subtle inner print margin lines (1 cm inside left & right edges)
 		addLine("pl-guide-line pl-guide-print-margin", 0, startY, 0, endY);

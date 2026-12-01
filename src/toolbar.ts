@@ -58,15 +58,14 @@ import {
 	ActiveTool,
 	EXTENDED_HIGHLIGHTER_COLORS,
 	EXTENDED_PEN_COLORS,
-	HIGHLIGHTER_COLORS,
 	HOLD_MS_CHOICES,
 	HighlighterWidth,
-	PEN_COLORS,
 	PaletteColor,
 	PenFeel,
 	PenPreset,
 	PencilSettings,
 	ToolbarEdge,
+	colorLabel,
 	toolTap,
 } from "./settings";
 import { SMOOTHING_LEVELS } from "./smoothing";
@@ -110,6 +109,12 @@ const PRESETS: { key: PenPreset; label: string }[] = [
 	{ key: "dashed", label: "Dashed pen" },
 	{ key: "thick", label: "Thick pen" },
 ];
+const PEN_FEEL_SPRITES: { feel: PenFeel; label: string; icon: string; path: string }[] = [
+	{ feel: "ball", label: "Ballpoint", icon: "pen", path: "M2 12 Q9 1 17 8 T34 6" },
+	{ feel: "notes", label: "Fountain", icon: "pen-tool", path: "M2 13 Q10 -2 18 6 Q25 15 34 4 Q26 20 16 9 Q11 3 2 13Z" },
+	{ feel: "pencil", label: "Pencil", icon: "pencil", path: "M2 11 Q9 3 16 8 T34 6 M4 12 Q11 5 17 10 T30 9" },
+	{ feel: "calligraphy", label: "Calligraphy", icon: "feather", path: "M2 12 L13 3 L22 10 L34 3 L23 15 L13 7Z" },
+];
 const HL_WIDTHS: { key: HighlighterWidth; label: string }[] = [
 	{ key: "normal", label: "Highlighter, normal width" },
 	{ key: "wide", label: "Highlighter, wide" },
@@ -138,13 +143,17 @@ const STRIP_SCROLL_MOVE = 8;
 type OptionsKind = "pen" | "highlighter" | "eraser" | "lasso";
 type PopoverKind = "more" | ActiveTool | "select" | "snap" | "geometry" | "ruler" | "palette" | "color";
 
-const FEEL_LABELS: Record<PenFeel, string> = {
-	ball: "Fine",
-	notes: "Fountain",
-	pencil: "Pencil",
-	marker: "Marker",
-	calligraphy: "Calligraphy",
-};
+/** Tool/style popovers where starting a pen stroke outside should close the popover and draw immediately. */
+const TOOL_POPOVERS: ReadonlySet<PopoverKind> = new Set([
+	"pen",
+	"highlighter",
+	"eraser",
+	"lasso",
+	"palette",
+	"color",
+	"ruler",
+	"geometry",
+]);
 
 const SHAPE_ROWS: [DrawShape, string][][] = [
 	[["freehand", "Freehand"], ["line", "Line"], ["arrow", "Arrow"]],
@@ -192,14 +201,13 @@ export class InkToolbar {
 	private shownEye: boolean | null = null;
 	private readonly optionsEl: HTMLElement;
 	private optionsKind: OptionsKind | null = null;
-	private readonly favGroup: HTMLElement;
-	private readonly favSlotBtns: HTMLElement[] = [];
-	private favKey = "";
-	/** Preset/width buttons and color buttons of the current options, keyed by value. */
+	/** Preset/width buttons and color swatch slots of the current options. */
 	private readonly variantBtns = new Map<string, { btn: HTMLElement; sample: SVGPathElement }>();
-	private readonly colorBtns = new Map<string, HTMLElement>();
-	private colorPickerBtn: HTMLElement | null = null;
-	private colorPickerRing: HTMLElement | null = null;
+	private colorSlotBtns: { btn: HTMLElement; dot: HTMLElement; value: string }[] = [];
+	private selectedColorSlot: { pen: number | null; highlighter: number | null } = { pen: null, highlighter: null };
+	private editingColorSlot: number | null = null;
+	private editingColorTool: "pen" | "highlighter" | null = null;
+	private colorInputFocused = false;
 	private stripWrap: HTMLElement | null = null;
 	private strip: HTMLElement | null = null;
 	private caption: HTMLElement | null = null;
@@ -331,8 +339,6 @@ export class InkToolbar {
 
 		this.barEl.createDiv({ cls: "pl-sep pl-exp pl-full-only" });
 		this.optionsEl = this.barEl.createDiv({ cls: "pl-options pl-exp pl-full-only" });
-		this.barEl.createDiv({ cls: "pl-sep pl-exp pl-full-only" });
-		this.favGroup = this.barEl.createDiv({ cls: "pl-group pl-favorites pl-exp pl-full-only" });
 
 		// End group: ⋯ stays visible when collapsed; slim-only Hide ink and full-only Mouse draws collapse into ⋯.
 		this.optionsEndSep = this.barEl.createDiv({ cls: "pl-sep" });
@@ -426,9 +432,8 @@ export class InkToolbar {
 		}
 		this.applyOrientation(this.drag?.edge ?? s.toolbarEdge);
 		this.renderOptions(s);
-		this.renderBarFavorites(s);
 		this.refreshHistory();
-		if (this.popover && this.popoverKind && this.activeSliderId === null) {
+		if (this.popover && this.popoverKind && this.activeSliderId === null && !(this.popoverKind === "color" && this.colorInputFocused)) {
 			this.renderPopover(this.popover, this.popoverKind);
 		}
 		if (this.shownCollapsed !== s.toolbarCollapsed) {
@@ -672,66 +677,6 @@ export class InkToolbar {
 	// Tool options (fixed-size area)
 	// -------------------------------------------------------------------------------------------
 
-	private renderBarFavorites(s: PencilSettings): void {
-		const key = s.penFavorites.map((f) => `${f.id}:${f.feel}:${f.color}:${f.width}`).join("|");
-		if (key !== this.favKey) {
-			this.favKey = key;
-			this.favGroup.empty();
-			this.favSlotBtns.length = 0;
-			for (const fav of s.penFavorites) {
-				const btn = this.button(this.favGroup, null, `${fav.label} (${fav.width} px)`, () => {
-					this.closePopover();
-					const cur = this.host.getSettings();
-					this.host.updateSettings({
-						tool: "pen",
-						mathMode: false,
-						penShape: "freehand",
-						penFeel: fav.feel,
-						penColor: fav.color,
-						penWidths: { ...cur.penWidths, [cur.penPreset]: fav.width },
-					});
-				});
-				btn.addClass("pl-fav-slot");
-				const dot = btn.createSpan({ cls: "pl-fav-slot-dot" });
-				const dotPx = Math.max(7, Math.min(17, Math.round(5 + fav.width * 1.4)));
-				dot.style.background = cssColor(fav.color, "pen");
-				dot.style.width = `${dotPx}px`;
-				dot.style.height = `${dotPx}px`;
-				this.favSlotBtns.push(btn);
-			}
-			const addBtn = this.button(this.favGroup, "plus", "Save current pen to favorites", () => this.saveCurrentFavorite());
-			addBtn.addClass("pl-fav-add");
-		}
-		const curW = s.penWidths[s.penPreset];
-		const isPen = s.tool === "pen" && !s.mathMode && s.penShape === "freehand";
-		for (let i = 0; i < s.penFavorites.length; i++) {
-			const fav = s.penFavorites[i];
-			const active = isPen && s.penFeel === fav.feel && s.penColor === fav.color && Math.abs(curW - fav.width) < 0.05;
-			this.favSlotBtns[i]?.toggleClass("is-active", active);
-		}
-	}
-
-	private saveCurrentFavorite(): void {
-		const s = this.host.getSettings();
-		const curW = s.penWidths[s.penPreset];
-		const label = FEEL_LABELS[s.penFeel] ?? "Pen";
-		const matchIdx = s.penFavorites.findIndex((f) => f.feel === s.penFeel && f.color === s.penColor);
-		let next: typeof s.penFavorites;
-		if (matchIdx >= 0) {
-			next = s.penFavorites.map((f, i) => (i === matchIdx ? { ...f, label, width: curW } : f));
-		} else {
-			const newFav = {
-				id: `fav-${Date.now().toString(36)}`,
-				label,
-				feel: s.penFeel,
-				color: s.penColor,
-				width: curW,
-			};
-			next = [newFav, ...s.penFavorites].slice(0, 4);
-		}
-		this.host.updateSettings({ penFavorites: next });
-	}
-
 	private renderOptions(s: PencilSettings): void {
 		const kind: OptionsKind = s.tool;
 		if (kind !== this.optionsKind) {
@@ -739,9 +684,7 @@ export class InkToolbar {
 			this.optionsKind = kind;
 			this.optionsEl.empty();
 			this.variantBtns.clear();
-			this.colorBtns.clear();
-			this.colorPickerBtn = null;
-			this.colorPickerRing = null;
+			this.colorSlotBtns = [];
 			this.stripWrap = null;
 			this.strip = null;
 			this.caption = null;
@@ -753,14 +696,14 @@ export class InkToolbar {
 						path.setAttribute("stroke-linecap", "butt");
 					}
 				});
-				this.buildStrip(PEN_COLORS, (c) => this.host.updateSettings({ penColor: c }));
+				this.buildStrip("pen", s.penPalette.length);
 			} else if (kind === "highlighter") {
 				this.buildVariants(HL_WIDTHS, (k) => this.host.updateSettings({ highlighterWidth: k }), (k, path) => {
 					path.setAttribute("stroke-width", String(HL_SAMPLE_WIDTH[k]));
 					path.setAttribute("stroke-linecap", "butt");
 					path.addClass("is-highlighter");
 				});
-				this.buildStrip(HIGHLIGHTER_COLORS, (c) => this.host.updateSettings({ highlighterColor: c }));
+				this.buildStrip("highlighter", s.highlighterPalette.length);
 			} else {
 				// Eraser / lasso: the reserved area shows the current mode (options: tap the tool again).
 				this.caption = this.optionsEl.createDiv({ cls: "pl-caption" });
@@ -771,6 +714,15 @@ export class InkToolbar {
 			return;
 		}
 		this.updateOptions(s);
+	}
+
+	private activeColorIndex(tool: "pen" | "highlighter", palette: readonly string[], current: string): number {
+		const preferred = this.selectedColorSlot[tool];
+		const lower = current.toLowerCase();
+		if (preferred !== null && preferred >= 0 && preferred < palette.length && palette[preferred].toLowerCase() === lower) {
+			return preferred;
+		}
+		return palette.findIndex((v) => v.toLowerCase() === lower);
 	}
 
 	private updateOptions(s: PencilSettings): void {
@@ -790,6 +742,7 @@ export class InkToolbar {
 		}
 		if (kind !== "pen" && kind !== "highlighter") return;
 		const pen = kind === "pen";
+		const tool: "pen" | "highlighter" = pen ? "pen" : "highlighter";
 		const variant = pen ? s.penPreset : s.highlighterWidth;
 		const color = cssColor(pen ? s.penColor : s.highlighterColor);
 		for (const [k, { btn, sample }] of this.variantBtns) {
@@ -805,15 +758,22 @@ export class InkToolbar {
 				}
 			}
 		}
+		const palette = pen ? s.penPalette : s.highlighterPalette;
 		const current = pen ? s.penColor : s.highlighterColor;
-		for (const [v, b] of this.colorBtns) b.toggleClass("is-active", v === current);
-		if (this.colorPickerBtn) {
-			const inStrip = this.colorBtns.has(current);
-			this.colorPickerBtn.toggleClass("is-active", !inStrip);
-			this.colorPickerBtn.toggleClass("is-open", this.popoverKind === "color");
-			this.colorPickerBtn.setAttribute("aria-expanded", String(this.popoverKind === "color"));
-			if (this.colorPickerRing) {
-				this.colorPickerRing.style.background = !inStrip ? color : "";
+		const activeIdx = this.activeColorIndex(tool, palette, current);
+		for (let i = 0; i < this.colorSlotBtns.length; i++) {
+			const slot = this.colorSlotBtns[i];
+			const value = palette[i] ?? current;
+			const isOpen = this.popoverKind === "color" && this.editingColorTool === tool && this.editingColorSlot === i;
+			slot.btn.toggleClass("is-active", i === activeIdx);
+			slot.btn.toggleClass("is-open", isOpen);
+			slot.btn.setAttribute("aria-expanded", String(isOpen));
+			if (slot.value !== value) {
+				slot.value = value;
+				slot.dot.style.background = cssColor(value, tool);
+				const tip = `${colorLabel(value, tool)} (tap again to change)`;
+				slot.btn.setAttribute("aria-label", tip);
+				setTooltip(slot.btn, tip, { placement: "top" });
 			}
 		}
 	}
@@ -842,7 +802,7 @@ export class InkToolbar {
 		}
 	}
 
-	private buildStrip(colors: readonly PaletteColor[], select: (c: string) => void): void {
+	private buildStrip(tool: "pen" | "highlighter", slotCount: number): void {
 		const wrap = this.optionsEl.createDiv({ cls: "pl-strip-wrap" });
 		const prevBtn = this.button(wrap, "chevron-left", "Scroll colors back", () => this.scrollStrip(-1));
 		prevBtn.addClasses(["pl-strip-nav", "pl-strip-prev"]);
@@ -889,22 +849,61 @@ export class InkToolbar {
 		};
 		strip.addEventListener("pointerup", endPan);
 		strip.addEventListener("pointercancel", endPan);
-		for (const c of colors) {
-			const b = this.button(strip, null, c.label, () => select(c.value));
+		for (let i = 0; i < slotCount; i++) {
+			const b = this.button(strip, null, "Color (tap again to change)", () => this.tapColorSlot(tool, i));
 			b.addClass("pl-color");
-			b.createSpan({ cls: "pl-color-dot" }).style.background = cssColor(c.value);
-			this.colorBtns.set(c.value, b);
+			b.setAttribute("aria-haspopup", "menu");
+			b.setAttribute("aria-expanded", "false");
+			const dot = b.createSpan({ cls: "pl-color-dot" });
+			this.colorSlotBtns.push({ btn: b, dot, value: "" });
 		}
 		const nextBtn = this.button(wrap, "chevron-right", "Scroll colors forward", () => this.scrollStrip(1));
 		nextBtn.addClasses(["pl-strip-nav", "pl-strip-next"]);
-		const pickerBtn = this.button(wrap, null, "Custom color & palette", () => this.togglePopover("color", pickerBtn));
-		pickerBtn.addClasses(["pl-color", "pl-color-picker-btn"]);
-		pickerBtn.setAttribute("aria-haspopup", "menu");
-		pickerBtn.setAttribute("aria-expanded", "false");
-		this.colorPickerRing = pickerBtn.createSpan({ cls: "pl-color-picker-ring" });
-		this.colorPickerBtn = pickerBtn;
 		this.stripWrap = wrap;
 		this.strip = strip;
+	}
+
+	private tapColorSlot(tool: "pen" | "highlighter", index: number): void {
+		const s = this.host.getSettings();
+		const isHl = tool === "highlighter";
+		const palette = isHl ? s.highlighterPalette : s.penPalette;
+		const current = isHl ? s.highlighterColor : s.penColor;
+		const slotColor = palette[index];
+		if (!slotColor) return;
+		const activeIdx = this.activeColorIndex(tool, palette, current);
+		if (activeIdx === index && slotColor.toLowerCase() === current.toLowerCase()) {
+			if (this.popoverKind === "color" && this.editingColorTool === tool && this.editingColorSlot === index) {
+				this.closePopover();
+				return;
+			}
+			this.openColorPopover(tool, index);
+			return;
+		}
+		if (this.popoverKind === "color") this.closePopover();
+		this.selectedColorSlot[tool] = index;
+		this.host.updateSettings(isHl ? { highlighterColor: slotColor } : { penColor: slotColor });
+	}
+
+	private openColorPopover(tool: "pen" | "highlighter", index: number): void {
+		if (this.popoverKind !== null) this.closePopover();
+		this.editingColorTool = tool;
+		this.editingColorSlot = index;
+		const s = this.host.getSettings();
+		const anchor = (!s.toolbarCollapsed ? this.colorSlotBtns[index]?.btn : null) ?? this.toolBtns.get(s.tool) ?? this.moreBtn;
+		this.togglePopover("color", anchor);
+	}
+
+	private applySlotColor(tool: "pen" | "highlighter", index: number | null, color: string): void {
+		const s = this.host.getSettings();
+		const isHl = tool === "highlighter";
+		const nextPalette = [...(isHl ? s.highlighterPalette : s.penPalette)];
+		if (index !== null && index >= 0 && index < nextPalette.length) {
+			nextPalette[index] = color;
+			this.selectedColorSlot[tool] = index;
+		}
+		this.host.updateSettings(
+			isHl ? { highlighterPalette: nextPalette, highlighterColor: color } : { penPalette: nextPalette, penColor: color },
+		);
 	}
 
 	private scrollStrip(dir: -1 | 1): void {
@@ -944,7 +943,7 @@ export class InkToolbar {
 	private revealActiveColor(): void {
 		const strip = this.strip;
 		if (!strip) return;
-		const active = [...this.colorBtns.values()].find((b) => b.hasClass("is-active"));
+		const active = this.colorSlotBtns.find((s) => s.btn.hasClass("is-active"))?.btn;
 		if (!active) return;
 		if (this.shownOrientation === "vertical") {
 			const top = active.offsetTop - strip.offsetTop;
@@ -998,7 +997,9 @@ export class InkToolbar {
 		if (k === "palette") return this.toolBtns.get(this.host.getSettings().tool) ?? this.moreBtn;
 		if (k === "color") {
 			const s = this.host.getSettings();
-			return (this.colorPickerBtn && !s.toolbarCollapsed ? this.colorPickerBtn : null) ?? this.toolBtns.get(s.tool) ?? this.moreBtn;
+			const slotBtn =
+				this.editingColorSlot !== null && !s.toolbarCollapsed ? this.colorSlotBtns[this.editingColorSlot]?.btn : null;
+			return slotBtn ?? this.toolBtns.get(s.tool) ?? this.moreBtn;
 		}
 		return k === "more" ? this.moreBtn : (this.toolBtns.get(k) ?? null);
 	}
@@ -1022,6 +1023,7 @@ export class InkToolbar {
 
 	private closePopover(): void {
 		this.activeSliderId = null;
+		this.colorInputFocused = false;
 		if (!this.popover) return;
 		this.returnOptions();
 		const anchor = this.popoverAnchor();
@@ -1030,13 +1032,17 @@ export class InkToolbar {
 		this.popover.remove();
 		this.popover = null;
 		this.popoverKind = null;
+		this.editingColorSlot = null;
+		this.editingColorTool = null;
 		this.el.ownerDocument.removeEventListener("pointerdown", this.onOutside, true);
 	}
 
-	/** Pen, finger or mouse press outside the toolbar closes the popover and consumes that interaction. */
+	/** Pen, finger or mouse press outside the toolbar closes the popover; tool popovers let pen strokes start immediately. */
 	private readonly onOutside = (e: PointerEvent): void => {
 		if ((e.target as Node | null)?.instanceOf(Node) && this.el.contains(e.target as Node)) return;
+		const kind = this.popoverKind;
 		this.closePopover();
+		if (e.pointerType === "pen" && kind && TOOL_POPOVERS.has(kind)) return;
 		this.outsideGuard.consume(e);
 	};
 
@@ -1275,19 +1281,9 @@ export class InkToolbar {
 			case "pen":
 				this.title(el, "Pen");
 				this.renderWidthSlider(el, s, set);
-				this.segmented(
-					el,
-					[
-						{ label: "Ballpoint", active: s.penFeel === "ball", run: () => set({ penFeel: "ball" }) },
-						{ label: "Fountain", active: s.penFeel === "notes", run: () => set({ penFeel: "notes" }) },
-						{ label: "Pencil", active: s.penFeel === "pencil", run: () => set({ penFeel: "pencil" }) },
-						{ label: "Calligraphy", active: s.penFeel === "calligraphy", run: () => set({ penFeel: "calligraphy" }) },
-					],
-					"Pen feel",
-					true,
-				);
+				this.renderPenFeel(el, s);
 				if (!hosted) {
-					this.renderPaletteSwatches(el, PEN_COLORS, s.penColor, (c) => set({ penColor: c }), true);
+					this.renderPaletteSwatches(el, "pen", s.penPalette, s.penColor);
 				}
 				this.toggle(el, "Tilt shading", s.tiltShading, () => set({ tiltShading: !s.tiltShading }));
 				this.segmented(
@@ -1324,20 +1320,29 @@ export class InkToolbar {
 						})),
 						"Width",
 					);
-					this.renderPaletteSwatches(el, HIGHLIGHTER_COLORS, s.highlighterColor, (c) => set({ highlighterColor: c }), true);
+					this.renderPaletteSwatches(el, "highlighter", s.highlighterPalette, s.highlighterColor);
 				}
 				break;
 			case "color": {
-				const isHl = s.tool === "highlighter";
+				const tool: "pen" | "highlighter" =
+					this.editingColorTool ?? (s.tool === "highlighter" ? "highlighter" : "pen");
+				const isHl = tool === "highlighter";
 				this.title(el, isHl ? "Highlighter color" : "Pen color");
+				const stripPalette = isHl ? s.highlighterPalette : s.penPalette;
+				const activeColor = isHl ? s.highlighterColor : s.penColor;
+				const slot =
+					this.editingColorSlot !== null && this.editingColorSlot >= 0 && this.editingColorSlot < stripPalette.length
+						? this.editingColorSlot
+						: this.activeColorIndex(tool, stripPalette, activeColor);
+				const current = slot >= 0 ? stripPalette[slot] : activeColor;
 				const palette = isHl ? EXTENDED_HIGHLIGHTER_COLORS : EXTENDED_PEN_COLORS;
-				const current = isHl ? s.highlighterColor : s.penColor;
-				this.renderColorGrid(el, palette, current, isHl ? "highlighter" : "pen", (c) => {
+				this.renderColorGrid(el, palette, current, tool, (c) => {
+					const targetSlot = slot >= 0 ? slot : null;
 					this.closePopover();
-					set(isHl ? { highlighterColor: c } : { penColor: c });
+					this.applySlotColor(tool, targetSlot, c);
 				});
-				this.renderCustomColorInput(el, current, isHl ? "highlighter" : "pen", (c) => {
-					set(isHl ? { highlighterColor: c } : { penColor: c });
+				this.renderCustomColorInput(el, current, tool, (c) => {
+					this.applySlotColor(tool, slot >= 0 ? slot : null, c);
 				});
 				break;
 			}
@@ -1381,20 +1386,10 @@ export class InkToolbar {
 					true,
 				);
 				if (s.tool === "pen") {
-					this.segmented(
-						el,
-						[
-							{ label: "Ballpoint", active: s.penFeel === "ball", run: () => set({ penFeel: "ball" }) },
-							{ label: "Fountain", active: s.penFeel === "notes", run: () => set({ penFeel: "notes" }) },
-							{ label: "Pencil", active: s.penFeel === "pencil", run: () => set({ penFeel: "pencil" }) },
-							{ label: "Calligraphy", active: s.penFeel === "calligraphy", run: () => set({ penFeel: "calligraphy" }) },
-						],
-						"Pen feel",
-						true,
-					);
-					this.renderPaletteSwatches(el, PEN_COLORS, s.penColor, (c) => set({ penColor: c }), true);
+					this.renderPenFeel(el, s);
+					this.renderPaletteSwatches(el, "pen", s.penPalette, s.penColor);
 				} else if (s.tool === "highlighter") {
-					this.renderPaletteSwatches(el, HIGHLIGHTER_COLORS, s.highlighterColor, (c) => set({ highlighterColor: c }), true);
+					this.renderPaletteSwatches(el, "highlighter", s.highlighterPalette, s.highlighterColor);
 				}
 				this.menuItem(el, "undo-2", "Undo ink", false, () => this.host.undoInk(this.view));
 				this.toggle(el, "Formula mode (auto LaTeX)", s.mathMode, () => set({ mathMode: !s.mathMode }));
@@ -1571,51 +1566,67 @@ export class InkToolbar {
 			input.className = "pl-custom-color-input";
 			input.value = /^#[0-9a-fA-F]{6}$/.test(current) ? current : tool === "highlighter" ? "#FFF01F" : "#000000";
 			input.setAttribute("aria-label", "Pick custom color");
+			const onFocus = () => {
+				this.colorInputFocused = true;
+			};
+			const onBlur = () => {
+				this.colorInputFocused = false;
+			};
 			const onPick = () => {
 				const hex = input.value.toUpperCase();
 				hexText.textContent = hex;
 				select(hex);
 			};
+			input.addEventListener("pointerdown", onFocus);
+			input.addEventListener("focus", onFocus);
+			input.addEventListener("blur", onBlur);
 			input.addEventListener("input", onPick);
 			input.addEventListener("change", onPick);
 			wrap.appendChild(input);
-			wrap.createSpan({ cls: "pl-custom-color-hint", text: "Open system color wheel" });
+			wrap.createSpan({ cls: "pl-custom-color-hint", text: "Custom hex color" });
 		}
 	}
 
 	private renderPaletteSwatches(
 		parent: HTMLElement,
-		colors: readonly PaletteColor[],
+		tool: "pen" | "highlighter",
+		colors: readonly string[],
 		current: string,
-		select: (c: string) => void,
-		withPickerBtn = false,
 	): void {
 		const row = parent.createDiv({ cls: "pl-pop-row" });
 		row.createDiv({ cls: "pl-pop-label", text: "Color" });
 		const grid = row.createDiv({ cls: "pl-palette-colors" });
-		for (const c of colors) {
-			const b = this.button(grid, null, c.label, () => select(c.value));
-			b.addClass("pl-color");
-			b.toggleClass("is-active", c.value === current);
-			b.createSpan({ cls: "pl-color-dot" }).style.background = cssColor(c.value);
-		}
-		if (withPickerBtn) {
-			const more = this.button(grid, null, "Custom color & palette", () => {
-				const s = this.host.getSettings();
-				this.togglePopover("color", this.colorPickerBtn ?? this.toolBtns.get(s.tool) ?? this.moreBtn);
+		const activeIdx = this.activeColorIndex(tool, colors, current);
+		for (let i = 0; i < colors.length; i++) {
+			const value = colors[i];
+			const b = this.button(grid, null, `${colorLabel(value, tool)} (tap again to change)`, () => {
+				if (i === activeIdx && value.toLowerCase() === current.toLowerCase()) {
+					this.openColorPopover(tool, i);
+					return;
+				}
+				this.selectedColorSlot[tool] = i;
+				this.host.updateSettings(tool === "highlighter" ? { highlighterColor: value } : { penColor: value });
 			});
-			more.addClasses(["pl-color", "pl-color-picker-btn"]);
-			const inBase = colors.some((c) => c.value === current);
-			more.toggleClass("is-active", !inBase);
-			const ring = more.createSpan({ cls: "pl-color-picker-ring" });
-			if (!inBase) ring.style.background = cssColor(current);
+			b.addClass("pl-color");
+			b.toggleClass("is-active", i === activeIdx);
+			b.createSpan({ cls: "pl-color-dot" }).style.background = cssColor(value, tool);
 		}
+	}
+
+	private renderPenFeel(parent: HTMLElement, settings: PencilSettings): void {
+		const items = PEN_FEEL_SPRITES.map((sprite) => ({
+			label: sprite.label,
+			sprite,
+			active: settings.penFeel === sprite.feel,
+			run: () => this.host.updateSettings({ penFeel: sprite.feel }),
+		}));
+		this.segmented(parent, items, "Pen feel", true);
 	}
 
 	/** A row of mutually exclusive choices (GoodNotes-style segmented control). */
 	private segmented(
 		parent: HTMLElement,
-		items: { label: string; active: boolean; run: () => void }[],
+		items: { label: string; active: boolean; run: () => void; sprite?: (typeof PEN_FEEL_SPRITES)[number] }[],
 		label?: string,
 		grid = false,
 	): void {
@@ -1625,9 +1636,23 @@ export class InkToolbar {
 		for (const it of items) {
 			const b = seg.createDiv({
 				cls: "pl-seg-item",
-				text: it.label,
+				text: it.sprite ? undefined : it.label,
 				attr: { role: "radio", tabindex: "-1", "aria-checked": String(it.active) },
 			});
+			if (it.sprite) {
+				const sprite = it.sprite;
+				b.setAttribute("aria-label", it.label);
+				setTooltip(b, it.label);
+				setIcon(b.createSpan({ attr: { "aria-hidden": "true" } }), sprite.icon);
+				const svg = b.ownerDocument.createElementNS(SVG_NS, "svg");
+				svg.setAttribute("class", `pl-feel-stroke pl-feel-${sprite.feel}`);
+				svg.setAttribute("viewBox", "0 0 36 18");
+				svg.setAttribute("aria-hidden", "true");
+				const path = b.ownerDocument.createElementNS(SVG_NS, "path");
+				path.setAttribute("d", sprite.path);
+				svg.appendChild(path);
+				b.appendChild(svg);
+			}
 			if (it.active) b.addClass("is-active");
 			onTap(b, () => {
 				if (!it.active) it.run();

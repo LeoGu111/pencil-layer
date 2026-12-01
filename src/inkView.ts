@@ -690,6 +690,7 @@ export class InkView implements PluginValue {
 		this.svg.append(this.pageGuides.group, this.gHl, this.gHlLive, this.geometryGuides.group, this.gPen, this.gPenLive, this.gUi);
 		this.zoomCtrl = new ZoomController(view, this.svg, {
 			getOverlayGeo: () => this.geo,
+			getPaperEdge: () => this.pageGuides.paperTopEdge,
 			onZoomApplied: () => {
 				this.strokeTransform = null;
 				this.applyGeometry(this.readGeometry(this.view));
@@ -1079,6 +1080,12 @@ export class InkView implements PluginValue {
 				return { geo, lineTops };
 			},
 			write: ({ geo, lineTops }: { geo: Geometry; lineTops: Map<number, number> }) => {
+				// Obsidian may insert the sizer after the view plugin is constructed.
+				if (!this.zoomCtrl.sizer && this.zoomCtrl.zoomTargetEl()) {
+					this.zoomCtrl.mountOverlay();
+					this.scheduleRender();
+					return;
+				}
 				this.measuredLineTops = lineTops;
 				try {
 					this.syncCanvasRoom(geo.guideStartY);

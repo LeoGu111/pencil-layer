@@ -255,6 +255,33 @@ describe("non-intrusive editor DOM overrides", () => {
 		expect(contentDOM.cssProps["--pl-canvas-pad-bottom"]).toBeUndefined();
 	});
 
+	it("centers the physical paper edges even when the editor and paper widths differ", () => {
+		const scrollDOM = Object.assign(new FakeDomElement(), { clientLeft: 0, offsetWidth: 900, clientWidth: 900 });
+		const sizer = new FakeDomElement();
+		sizer.classList.add("cm-sizer");
+		const view = { scrollDOM, contentDOM: Object.assign(new FakeDomElement(), { parentElement: sizer }) } as unknown as EditorView;
+		const edge = new FakeDomElement();
+		const zoom = new ZoomController(view, new FakeDomElement() as unknown as SVGSVGElement, {
+			getOverlayGeo: () => null,
+			getPaperEdge: () => edge as unknown as SVGLineElement,
+			onZoomApplied: vi.fn(),
+			onZoomNeedsRender: vi.fn(),
+		});
+		edge.getBoundingClientRect = () => ({
+			left: 195 + (parseFloat(sizer.cssProps["--pl-paper-shift"]) || 0) - scrollDOM.scrollLeft,
+			width: 794 * zoom.getZoom(), top: 0, height: 0, bottom: 0,
+		});
+		zoom.mountOverlay();
+		zoom.syncMargin();
+		for (const scale of [1, 1.8, 0.65, 1]) {
+			zoom.setZoom(scale, { x: 70, y: 120 });
+			const rect = edge.getBoundingClientRect();
+			expect(rect.left + rect.width / 2).toBeCloseTo(scrollDOM.clientWidth / 2);
+		}
+		zoom.destroy();
+		expect(sizer.cssProps["--pl-paper-shift"]).toBeUndefined();
+	});
+
 	it("applies .cm-sizer zoom CSS custom properties only while zoomed and clears them at 100% / destroy", () => {
 		const scrollDOM = new FakeDomElement();
 		const sizer = new FakeDomElement();

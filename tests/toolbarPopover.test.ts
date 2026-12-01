@@ -642,4 +642,69 @@ describe("toolbar popover outside dismissal", () => {
 		toolbar.destroy();
 		expect(doc.listeners).toHaveLength(0);
 	});
+
+	it("lets Apple Pencil write on the very first stroke after switching pen feel in the Pen popover", () => {
+		const { leafEl, contentDOM, addStroke, dispatchPointer, openPopoverButton, getSettings } = setupScene({
+			tool: "pen",
+			penFeel: "ball",
+			penDevice: true,
+			mouseDraws: false,
+		});
+
+		openPopoverButton("Pen");
+		const pop = leafEl.querySelector(".pl-popover-pen");
+		expect(pop).not.toBeNull();
+
+		const findByAria = (node: FakeNode, label: string): FakeElement | null => {
+			for (const c of node.children) {
+				if (c instanceof FakeElement && c.getAttribute("aria-label") === label) return c;
+				const nested = findByAria(c, label);
+				if (nested) return nested;
+			}
+			return null;
+		};
+
+		const fountainBtn = findByAria(pop!, "Fountain");
+		expect(fountainBtn).not.toBeNull();
+		dispatchPointer(fountainBtn!, "pointerdown", { pointerType: "pen", pointerId: 2, clientX: 50, clientY: 50 });
+		dispatchPointer(fountainBtn!, "pointerup", { pointerType: "pen", pointerId: 2, clientX: 50, clientY: 50 });
+		expect(getSettings().penFeel).toBe("notes");
+		expect(leafEl.querySelector(".pl-popover-pen")).not.toBeNull();
+
+		// Put Apple Pencil directly onto the canvas: closes the popover AND draws immediately on the first stroke.
+		dispatchPointer(contentDOM, "pointerdown", { pointerType: "pen", pointerId: 3, clientX: 40, clientY: 60 });
+		dispatchPointer(contentDOM, "pointermove", { pointerType: "pen", pointerId: 3, clientX: 110, clientY: 70 });
+		dispatchPointer(contentDOM, "pointerup", { pointerType: "pen", pointerId: 3, clientX: 110, clientY: 70 });
+
+		expect(leafEl.querySelector(".pl-popover")).toBeNull();
+		expect(addStroke).toHaveBeenCalledOnce();
+		expect(addStroke.mock.calls[0]?.[1].style).toBe("notes");
+	});
+
+	it("lets Apple Pencil draw immediately from Quick Palette and Color popovers without an extra tap", () => {
+		const { leafEl, contentDOM, addStroke, dispatchPointer, toolbar, openPopoverButton, getSettings } = setupScene({
+			tool: "pen",
+			penDevice: true,
+			mouseDraws: false,
+		});
+
+		toolbar.togglePalette();
+		expect(leafEl.querySelector(".pl-popover-palette")).not.toBeNull();
+
+		dispatchPointer(contentDOM, "pointerdown", { pointerType: "pen", pointerId: 4, clientX: 30, clientY: 50 });
+		dispatchPointer(contentDOM, "pointermove", { pointerType: "pen", pointerId: 4, clientX: 90, clientY: 55 });
+		dispatchPointer(contentDOM, "pointerup", { pointerType: "pen", pointerId: 4, clientX: 90, clientY: 55 });
+		expect(leafEl.querySelector(".pl-popover")).toBeNull();
+		expect(addStroke).toHaveBeenCalledTimes(1);
+
+		// Active color slot tap opens Color popover; pen stroke outside closes it and writes immediately.
+		openPopoverButton(getSettings().penColor === "ink" ? "Black" : "Color");
+		expect(leafEl.querySelector(".pl-popover-color")).not.toBeNull();
+
+		dispatchPointer(contentDOM, "pointerdown", { pointerType: "pen", pointerId: 5, clientX: 30, clientY: 80 });
+		dispatchPointer(contentDOM, "pointermove", { pointerType: "pen", pointerId: 5, clientX: 95, clientY: 85 });
+		dispatchPointer(contentDOM, "pointerup", { pointerType: "pen", pointerId: 5, clientX: 95, clientY: 85 });
+		expect(leafEl.querySelector(".pl-popover")).toBeNull();
+		expect(addStroke).toHaveBeenCalledTimes(2);
+	});
 });

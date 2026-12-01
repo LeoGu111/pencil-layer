@@ -798,7 +798,7 @@ describe("free drawing without Ink spaces", () => {
 			if (sizerCss.marginLeft !== undefined && sizerCss.marginLeft !== "") {
 				return padL + parseFloat(sizerCss.marginLeft);
 			}
-			return (scrollerClientW - baseSizerW) / 2; // 112px at 100%
+			return (scrollDOM.clientWidth - baseSizerW) / 2;
 		};
 		Object.defineProperty(sizer, "offsetLeft", {
 			get: () => sizerOffsetLeft(),
@@ -914,6 +914,20 @@ describe("free drawing without Ink spaces", () => {
 		expect(sizerCss.marginLeft).toBe("");
 		expect(sizer.classList.toggle).toHaveBeenLastCalledWith("pl-zoom-target", false);
 		expect(spacer.remove).toHaveBeenCalledOnce();
+
+		// In portrait the sizer fills the available width at 100%, with no initial auto-margin.
+		scrollDOM.clientWidth = baseSizerW + padL + padR;
+		ink.setZoom(2);
+		scrollDOM.scrollLeft = 250;
+		scrollDOM.scrollTop = 500;
+		const focal = { x: scrollerLeft + 100, y: 200 };
+		ink.setZoom(1, focal);
+		expect(scrollDOM.scrollTop).toBe(150);
+		ink.setZoom(2);
+		scrollDOM.scrollLeft = 250;
+		ink.setZoom(0.9, focal);
+		expect(scrollDOM.scrollLeft).toBe(0);
+		expect(sizer.getBoundingClientRect().left).toBeCloseTo(scrollerLeft + padL + 35);
 	});
 });
 

@@ -604,17 +604,23 @@ describe("Apple Pencil feel, tilt & gestures settings", () => {
 			settingsVersion: 4,
 			penColor: "#2563EB",
 			highlighterColor: "#A29BFE",
+			penPalette: ["ink", "#FF0000", "#2563EB", "#F59A23", "#93419C", "#007355", "#F65353"],
+			highlighterPalette: ["#39FF14", "#A29BFE", "#BC13FE", "#1F51FF"],
 			penFavorites: [{ id: "f1", label: "Sky", feel: "ball", color: "#0EA5E9", width: 1.8 }],
 		});
 		expect(modern.penColor).toBe("#2563EB");
 		expect(modern.highlighterColor).toBe("#A29BFE");
+		expect(modern.penPalette[2]).toBe("#2563EB");
+		expect(modern.highlighterPalette[1]).toBe("#A29BFE");
 		expect(modern.penFavorites[0].color).toBe("#0EA5E9");
 
 		const legacy = sanitizeSynced({
 			penColor: "#2563EB",
 			highlighterColor: "#A29BFE",
+			penPalette: ["ink", "#FF0000", "#2563EB", "#F59A23", "#93419C", "#007355", "#F65353"],
 		});
 		expect(legacy.penColor).toBe("ink");
 		expect(legacy.highlighterColor).toBe(HIGHLIGHTER_COLORS[0].value);
+		expect(legacy.penPalette).toEqual(PEN_COLORS.map((c) => c.value));
 	});
 });

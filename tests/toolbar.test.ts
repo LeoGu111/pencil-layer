@@ -532,7 +532,21 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(h.getSettings().mathMode).toBe(false);
 	});
 
-	it("provides decluttered Pen options, working width slider controls, toolbar favorites, and color menu", () => {
+	it("shows four named pen sprites and selects a feel from its preview", () => {
+		const h = createHarness({ isMobile: true });
+		clickEl(h.visibleButtons().find((button) => button.dataset.tool === "pen")!);
+		const pop = h.popover()!;
+		for (const label of ["Ballpoint", "Fountain", "Pencil", "Calligraphy"]) {
+			const button = pop.findAll((el) => el.getAttribute("role") === "radio" && el.getAttribute("aria-label") === label)[0];
+			expect(button.textContent).toBe("");
+			expect(button.findAll((el) => el.tagName === "path")).toHaveLength(1);
+			expect(button.getAttribute("aria-checked")).toBe(String(label === "Ballpoint"));
+		}
+		clickEl(pop.findAll((el) => el.getAttribute("aria-label") === "Calligraphy")[0]);
+		expect(h.getSettings().penFeel).toBe("calligraphy");
+	});
+
+	it("provides decluttered Pen options, working width slider controls, no toolbar favorites, and color menu", () => {
 		const h = createHarness({ isMobile: true });
 		const penBtn = h.visibleButtons().find((b) => b.dataset.tool === "pen")!;
 		clickEl(penBtn); // open Pen popover
@@ -549,18 +563,24 @@ describe("InkToolbar UX (issue #13)", () => {
 		clickEl(plusStep);
 		expect(h.getSettings().penWidths.thin).toBeCloseTo(beforeW + 0.2, 1);
 
-		// Favorites live directly in the main toolbar and are pin-able via +.
-		const addFavBtn = h.visibleButtons().find((b) => b.hasClass("pl-fav-add"));
-		expect(addFavBtn).toBeDefined();
-		const favSlotCount = h.visibleButtons().filter((b) => b.hasClass("pl-fav-slot")).length;
-		expect(favSlotCount).toBe(4);
-		clickEl(addFavBtn!);
-		expect(h.getSettings().penFavorites.some((f) => Math.abs(f.width - h.getSettings().penWidths.thin) < 0.05)).toBe(true);
+		// Favorites are not rendered in the toolbar capsule.
+		expect(h.visibleButtons().find((b) => b.hasClass("pl-fav-add"))).toBeUndefined();
+		expect(h.visibleButtons().filter((b) => b.hasClass("pl-fav-slot"))).toHaveLength(0);
+		clickEl(penBtn); // close Pen popover
+		expect(h.popover()).toBeNull();
 
-		// Open Color picker popover, pick an extended swatch, and verify it applies + closes.
-		const pickerBtn = h.visibleButtons().find((b) => b.hasClass("pl-color-picker-btn"))!;
-		expect(pickerBtn).toBeDefined();
-		clickEl(pickerBtn);
+		// Color wheel trigger is gone; tapping a color twice opens the color popover and updates that swatch slot.
+		expect(h.visibleButtons().find((b) => b.hasClass("pl-color-picker-btn"))).toBeUndefined();
+		const colorBtns = h.visibleButtons().filter((b) => b.hasClass("pl-color"));
+		expect(colorBtns).toHaveLength(7);
+
+		// First tap on slot 2 (Blue) selects Blue without opening the color popover.
+		clickEl(colorBtns[2]);
+		expect(h.getSettings().penColor).toBe("#03468F");
+		expect(h.popover()).toBeNull();
+
+		// Second tap on active slot 2 opens the color popover anchored to that slot; picking Sky updates slot 2.
+		clickEl(colorBtns[2]);
 		const colorPop = h.popover();
 		expect(colorPop).not.toBeNull();
 		expect(colorPop!.hasClass("pl-popover-color")).toBe(true);
@@ -568,6 +588,50 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(skyBtn).toBeDefined();
 		clickEl(skyBtn);
 		expect(h.getSettings().penColor).toBe("#0EA5E9");
+		expect(h.getSettings().penPalette[2]).toBe("#0EA5E9");
+		expect(colorBtns[2].hasClass("is-active")).toBe(true);
 		expect(h.popover()).toBeNull();
+	});
+
+	it("opens highlighter color popover on second tap and updates the tapped highlighter swatch slot", () => {
+		const h = createHarness({ isMobile: true });
+		const hlBtn = h.visibleButtons().find((b) => b.dataset.tool === "highlighter")!;
+		clickEl(hlBtn);
+		expect(h.getSettings().tool).toBe("highlighter");
+		expect(h.visibleButtons().find((b) => b.hasClass("pl-color-picker-btn"))).toBeUndefined();
+
+		const hlColors = h.visibleButtons().filter((b) => b.hasClass("pl-color"));
+		expect(hlColors).toHaveLength(4);
+		clickEl(hlColors[1]); // select slot 1 (Neon yellow)
+		expect(h.getSettings().highlighterColor).toBe("#FFF01F");
+		expect(h.popover()).toBeNull();
+
+		clickEl(hlColors[1]); // tap again to change slot 1
+		const colorPop = h.popover();
+		expect(colorPop).not.toBeNull();
+		expect(colorPop!.hasClass("pl-popover-color")).toBe(true);
+		const lavender = colorPop!.findAll((el) => el.getAttribute("aria-label") === "Lavender")[0];
+		expect(lavender).toBeDefined();
+		clickEl(lavender);
+		expect(h.getSettings().highlighterColor).toBe("#A29BFE");
+		expect(h.getSettings().highlighterPalette[1]).toBe("#A29BFE");
+		expect(hlColors[1].hasClass("is-active")).toBe(true);
+		expect(h.popover()).toBeNull();
+	});
+
+	it("supports double-tap color editing in Quick palette without a color wheel button", () => {
+		const h = createHarness({ isMobile: true });
+		h.toolbar.togglePalette();
+		const pop = h.popover();
+		expect(pop).not.toBeNull();
+		expect(pop!.hasClass("pl-popover-palette")).toBe(true);
+		expect(pop!.findAll((el) => el.hasClass("pl-color-picker-btn"))).toHaveLength(0);
+
+		const swatches = pop!.findAll((el) => el.hasClass("pl-color"));
+		expect(swatches).toHaveLength(7);
+		clickEl(swatches[0]); // slot 0 is already active ("ink") -> opens color popover
+		const colorPop = h.popover();
+		expect(colorPop).not.toBeNull();
+		expect(colorPop!.hasClass("pl-popover-color")).toBe(true);
 	});
 });

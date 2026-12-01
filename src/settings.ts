@@ -65,6 +65,9 @@ export interface SyncedSettings {
 	penPreset: PenPreset;
 	penColor: string;
 	highlighterColor: string;
+	/** Customizable color swatch slots shown on the toolbar strip for pen and highlighter. */
+	penPalette: string[];
+	highlighterPalette: string[];
 	highlighterWidth: HighlighterWidth;
 	/** "ball" = ballpoint (constant width), "notes" = Apple Notes-style pressure/velocity outline. */
 	penFeel: PenFeel;
@@ -269,6 +272,13 @@ export function isValidHexColor(v: unknown): v is string {
 	return typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v);
 }
 
+export function colorLabel(value: string, tool: "pen" | "highlighter"): string {
+	const list = tool === "highlighter" ? EXTENDED_HIGHLIGHTER_COLORS : EXTENDED_PEN_COLORS;
+	const match = list.find((c) => c.value.toLowerCase() === value.toLowerCase());
+	if (match) return match.label;
+	return value === "ink" ? "Black (theme text color)" : value.toUpperCase();
+}
+
 /**
  * GoodNotes letter page (216 mm) fills the iPad width (~1180 pt) ⇒ ~5.5 px/mm:
  * 0.3 mm ≈ 1.6 px, 0.5 mm ≈ 2.7 px.
@@ -330,6 +340,8 @@ export const DEFAULT_SYNCED: Readonly<SyncedSettings> = {
 	penPreset: "thin",
 	penColor: "ink",
 	highlighterColor: HIGHLIGHTER_COLORS[0].value,
+	penPalette: PEN_COLORS.map((c) => c.value),
+	highlighterPalette: HIGHLIGHTER_COLORS.map((c) => c.value),
 	highlighterWidth: "normal",
 	penFeel: "ball",
 	penWidths: DEFAULT_PEN_WIDTHS,
@@ -436,6 +448,12 @@ function isValidToolColor(palette: readonly PaletteColor[], v: unknown, legacy: 
 	return !legacy && isValidHexColor(v);
 }
 
+function sanitizePalette(raw: unknown, defaults: readonly PaletteColor[], legacy: boolean): string[] {
+	const fallback = defaults.map((c) => c.value);
+	if (!Array.isArray(raw) || raw.length !== fallback.length) return fallback;
+	return raw.map((v, i) => (isValidToolColor(defaults, v, legacy) ? v : fallback[i]));
+}
+
 /** Clamp a pen width; returns `fallback` for anything that isn't a positive finite number. */
 export function sanitizeWidth(v: unknown, fallback: number): number {
 	const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
@@ -505,6 +523,8 @@ export function sanitizeSynced(raw: unknown, opts?: { isIosApp?: boolean }): Syn
 		highlighterColor: isValidToolColor(HIGHLIGHTER_COLORS, r.highlighterColor, legacy)
 			? r.highlighterColor
 			: DEFAULT_SYNCED.highlighterColor,
+		penPalette: sanitizePalette(r.penPalette, PEN_COLORS, legacy),
+		highlighterPalette: sanitizePalette(r.highlighterPalette, HIGHLIGHTER_COLORS, legacy),
 		highlighterWidth: HL_WIDTHS.includes(r.highlighterWidth as HighlighterWidth)
 			? (r.highlighterWidth as HighlighterWidth)
 			: DEFAULT_SYNCED.highlighterWidth,

@@ -1,0 +1,58 @@
+<!doctype html>
+<html>
+	<head>
+		<meta charset="utf-8" />
+		<title>Ink Pages zoom check</title>
+		<link rel="stylesheet" href="../../styles.css" />
+		<style>
+			body {
+				margin: 0;
+				font-family: "Segoe UI", system-ui, sans-serif;
+				--text-normal: #222;
+				--background-primary: #fff;
+				--file-line-width: 640px;
+			}
+			#host {
+				position: relative;
+				width: 900px;
+				height: 640px;
+				overflow: hidden;
+			}
+			#host .cm-editor {
+				height: 100%;
+			}
+			.cm-scroller {
+				overflow: auto;
+				line-height: 1.5;
+				font-size: 16px;
+			}
+			.cm-sizer {
+				max-width: var(--file-line-width);
+				margin: 0 auto;
+				padding-bottom: 40px;
+			}
+			.inline-title {
+				font-size: 28px;
+				font-weight: 700;
+				padding: 24px 0 8px;
+			}
+			.cm-content {
+				padding: 8px 0;
+			}
+			.cm-line.cm-heading-line {
+				font-size: 26px;
+				line-height: 1.3;
+				font-weight: 700;
+			}
+			#out {
+				white-space: pre-wrap;
+				font: 12px monospace;
+			}
+		</style>
+	</head>
+	<body>
+		<div id="host" class="workspace-leaf-content"></div>
+		<pre id="out">running…</pre>
+		<script src="harness.js"></script>
+	</body>
+</html>

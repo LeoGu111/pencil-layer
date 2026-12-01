@@ -33,6 +33,7 @@ export interface ZoomSize {
 
 export interface ZoomHost {
 	getOverlayGeo(): ZoomSize | null;
+	getPaperEdge?: () => SVGLineElement | null;
 	onZoomApplied(): void;
 	onZoomNeedsRender(): void;
 	hasPageGuide?: () => boolean;
@@ -46,6 +47,9 @@ const PINCH_DEADBAND = 0.02;
 
 export class ZoomController {
 	private zoom = 1;
+	private paperShift = 0;
+	private paperSpacer: HTMLElement | null = null;
+	private paperCenterScroll: number | null = null;
 	private sizerEl: HTMLElement | null = null;
 	private zoomBaseSizerWidth: number | null = null;
 	private zoomBaseCentered = false;
@@ -130,6 +134,7 @@ export class ZoomController {
 		this.hudExpanded = false;
 		if (this.zoom !== 1 || this.zoomBaseSizerWidth !== null || this.zoomSpacer || this.zoomBadge) {
 			this.resetZoomDom();
+			this.sizerEl?.classList.add("pl-zoom-host");
 			this.updateSpacer(null);
 			this.updateBadge();
 		}
@@ -151,25 +156,30 @@ export class ZoomController {
 		const beforeRect = anchorEl.getBoundingClientRect();
 		const sdCs = computedStyleOf(sd);
 		const padL = parseFloat(sdCs.paddingLeft) || 0;
+		const padR = parseFloat(sdCs.paddingRight) || 0;
+		const innerWidth = sd.clientWidth - padL - padR;
 		if (prev === 1 && target !== 1 && anchorEl && anchorEl.offsetWidth > 0) {
 			this.zoomBaseSizerWidth = anchorEl.offsetWidth;
-			this.zoomBaseCentered = sizer ? (sizer.offsetLeft || 0) > padL + 1 : false;
+			this.zoomBaseCentered = !!sizer && ((sizer.offsetLeft || 0) > padL + 1 || Math.abs(innerWidth - sizer.offsetWidth) <= 1);
 		} else if (target === 1) {
 			this.zoomBaseSizerWidth = null;
 			this.zoomBaseCentered = false;
 		}
 		this.zoom = target;
 		this.applyZoomDom();
-		if (target === 1 && prev !== 1) {
+		const centerHorizontally = (target === 1 && prev !== 1) ||
+			(this.zoomBaseCentered && this.zoomBaseSizerWidth !== null && this.zoomBaseSizerWidth * target <= innerWidth);
+		if (centerHorizontally) {
 			sd.scrollLeft = 0;
-		} else if (focalClient && prev > 0) {
+		}
+		if (focalClient && prev > 0) {
 			const ratio = target / prev;
 			const afterRect = anchorEl.getBoundingClientRect();
 			if ((beforeRect.width ?? 0) > 0 && (afterRect.width ?? 0) > 0) {
 				const pf = prevFocalClient ?? focalClient;
 				const sdScaleX = sd.offsetWidth > 0 && sRect.width > 0 ? sRect.width / sd.offsetWidth : 1;
 				const sdScaleY = sd.offsetHeight > 0 && sRect.height > 0 ? sRect.height / sd.offsetHeight : 1;
-				if (focalClient.x !== undefined) {
+				if (!centerHorizontally && focalClient.x !== undefined) {
 					const pfX = pf.x ?? focalClient.x;
 					const curX = afterRect.left + (pfX - beforeRect.left) * ratio;
 					sd.scrollLeft = Math.max(0, sd.scrollLeft + (curX - focalClient.x) / sdScaleX);
@@ -180,7 +190,7 @@ export class ZoomController {
 					sd.scrollTop = Math.max(0, sd.scrollTop + (curY - focalClient.y) / sdScaleY);
 				}
 			} else {
-				if (focalClient.x !== undefined) {
+				if (!centerHorizontally && focalClient.x !== undefined) {
 					const fx0 = (prevFocalClient?.x ?? focalClient.x) - sRect.left;
 					const fx1 = focalClient.x - sRect.left;
 					sd.scrollLeft = scrollForZoomAnchor(oldScrollLeft, fx0, ratio, fx1);
@@ -193,19 +203,70 @@ export class ZoomController {
 			}
 		}
 		this.host.onZoomApplied();
+		this.centerPaper(true);
 		this.updateBadge();
 		if (Math.abs(target - prev) > 1e-4) this.host.onZoomNeedsRender();
 	}
 
 	syncMargin(): void {
 		if (this.zoomBadge?.isConnected) this.positionBadge();
-		if (this.zoom === 1) return;
+		if (this.zoom === 1) {
+			this.centerPaper(false);
+			return;
+		}
 		const sizer = this.sizerEl ?? this.zoomTargetEl();
 		if (!sizer) return;
 		const marginLeft = this.computeZoomMarginLeft(sizer);
-		if (this.lastZoomMarginLeft !== null && Math.abs(marginLeft - this.lastZoomMarginLeft) < 0.5) return;
-		this.lastZoomMarginLeft = marginLeft;
-		sizer.setCssProps({ marginLeft: `${marginLeft}px` });
+		if (this.lastZoomMarginLeft === null || Math.abs(marginLeft - this.lastZoomMarginLeft) >= 0.5) {
+			this.lastZoomMarginLeft = marginLeft;
+			sizer.setCssProps({ marginLeft: `${marginLeft}px` });
+		}
+		this.centerPaper(false);
+	}
+
+	/** Position text and ink together using the actual rendered outer paper borders. */
+	private centerPaper(afterZoom: boolean): void {
+		const sizer = this.sizerEl;
+		if (!sizer) return;
+		const edge = this.host.getPaperEdge?.()?.getBoundingClientRect();
+		if (!edge || !(edge.width > 0)) {
+			this.clearPaperPosition();
+			return;
+		}
+		const sd = this.view.scrollDOM;
+		const viewport = sd.getBoundingClientRect();
+		if (!(viewport.width > 0 && sd.offsetWidth > 0 && sd.clientWidth > 0)) return;
+		const scale = viewport.width / sd.offsetWidth;
+		const width = edge.width / scale;
+		const naturalLeft = (edge.left - viewport.left) / scale - sd.clientLeft + sd.scrollLeft - this.paperShift;
+		const spare = sd.clientWidth - width;
+		const shift = Math.max(0, spare / 2) - naturalLeft;
+		const scroll = Math.max(0, -spare / 2);
+		// SVG guide lines can extend beyond a short note without adding scrollable layout width.
+		if (scroll > 0) {
+			this.paperSpacer ??= sd.createDiv({ cls: "pl-zoom-spacer", attr: { "aria-hidden": "true" } });
+			const requiredWidth = `${Math.ceil(width)}px`;
+			if (this.paperSpacer.style.width !== requiredWidth) this.paperSpacer.style.width = requiredWidth;
+		} else if (this.paperSpacer) {
+			this.paperSpacer.remove();
+			this.paperSpacer = null;
+		}
+		const moved = Math.abs(this.paperShift - shift) > 0.1;
+		if (moved) {
+			this.paperShift = shift;
+			sizer.setCssProps({ "--pl-paper-shift": `${shift}px` });
+		}
+		// When wider than the viewport, start in the middle and allow manual panning to both edges.
+		if (afterZoom || moved || scroll === 0 || this.paperCenterScroll !== scroll) sd.scrollLeft = scroll;
+		this.paperCenterScroll = scroll;
+	}
+
+	private clearPaperPosition(): void {
+		this.paperSpacer?.remove();
+		this.paperSpacer = null;
+		if (this.paperShift !== 0) this.sizerEl?.setCssProps({ "--pl-paper-shift": "" });
+		this.paperShift = 0;
+		this.paperCenterScroll = null;
 	}
 
 	private computeZoomMarginLeft(sizer: HTMLElement): number {
@@ -414,6 +475,7 @@ export class ZoomController {
 	}
 
 	private resetZoomDom(): void {
+		this.clearPaperPosition();
 		this.zoom = 1;
 		this.zoomBaseSizerWidth = null;
 		this.zoomBaseCentered = false;
