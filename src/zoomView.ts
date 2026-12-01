@@ -42,7 +42,7 @@ export interface ZoomHost {
 
 const HUD_AUTO_COLLAPSE_MS = 3500;
 const DOUBLE_TAP_MS = 320;
-const PINCH_DEADBAND = 0.05;
+const PINCH_DEADBAND = 0.02;
 
 export class ZoomController {
 	private zoom = 1;

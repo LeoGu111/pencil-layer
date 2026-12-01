@@ -565,7 +565,7 @@ describe("Apple Pencil feel, tilt & gestures settings", () => {
 		const custom = sanitizeSynced({
 			penFavorites: [
 				{ id: "c1", label: "  My Note  ", feel: "calligraphy", color: "#007355", width: 3.24 },
-				{ id: "", label: "   ", feel: "crayon", color: "#123456", width: -5 },
+				{ id: "", label: "   ", feel: "crayon", color: "not-a-color", width: -5 },
 			],
 		}).penFavorites;
 		expect(custom).toEqual([
@@ -597,5 +597,24 @@ describe("Apple Pencil feel, tilt & gestures settings", () => {
 		const { local, synced } = splitPatch({ paperTemplate: "ruled", includePaperInPdf: false });
 		expect(local).toEqual({ paperTemplate: "ruled", includePaperInPdf: false });
 		expect(synced).toEqual({});
+	});
+
+	it("preserves custom #RRGGBB hex colors in v2+ settings while legacy M1 still drops off-palette colors", () => {
+		const modern = sanitizeSynced({
+			settingsVersion: 4,
+			penColor: "#2563EB",
+			highlighterColor: "#A29BFE",
+			penFavorites: [{ id: "f1", label: "Sky", feel: "ball", color: "#0EA5E9", width: 1.8 }],
+		});
+		expect(modern.penColor).toBe("#2563EB");
+		expect(modern.highlighterColor).toBe("#A29BFE");
+		expect(modern.penFavorites[0].color).toBe("#0EA5E9");
+
+		const legacy = sanitizeSynced({
+			penColor: "#2563EB",
+			highlighterColor: "#A29BFE",
+		});
+		expect(legacy.penColor).toBe("ink");
+		expect(legacy.highlighterColor).toBe(HIGHLIGHTER_COLORS[0].value);
 	});
 });

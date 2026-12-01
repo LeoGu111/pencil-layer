@@ -91,6 +91,9 @@ export function blockStylusTouch(el: HTMLElement): void {
 	el.addEventListener(
 		"touchstart",
 		(e) => {
+			const t = e.target as { tagName?: string } | null;
+			const tag = t?.tagName?.toUpperCase();
+			if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
 			for (let i = 0; i < e.changedTouches.length; i++) {
 				if ((e.changedTouches[i] as Touch & { touchType?: string }).touchType === "stylus") {
 					if (e.cancelable) e.preventDefault();

@@ -237,6 +237,38 @@ export const HIGHLIGHTER_COLORS: readonly PaletteColor[] = [
 	{ value: "#1F51FF", label: "Neon blue" },
 ];
 
+export const EXTENDED_PEN_COLORS: readonly PaletteColor[] = [
+	...PEN_COLORS,
+	{ value: "#64748B", label: "Slate" },
+	{ value: "#334155", label: "Charcoal" },
+	{ value: "#B91C1C", label: "Crimson" },
+	{ value: "#D97706", label: "Amber" },
+	{ value: "#EAB308", label: "Gold" },
+	{ value: "#15803D", label: "Forest" },
+	{ value: "#10B981", label: "Emerald" },
+	{ value: "#0D9488", label: "Teal" },
+	{ value: "#0EA5E9", label: "Sky" },
+	{ value: "#1E3A8A", label: "Navy" },
+	{ value: "#6366F1", label: "Indigo" },
+	{ value: "#DB2777", label: "Magenta" },
+];
+
+export const EXTENDED_HIGHLIGHTER_COLORS: readonly PaletteColor[] = [
+	...HIGHLIGHTER_COLORS,
+	{ value: "#FFE066", label: "Warm yellow" },
+	{ value: "#FF9F43", label: "Highlighter orange" },
+	{ value: "#FF6B81", label: "Rose pink" },
+	{ value: "#2ED573", label: "Mint green" },
+	{ value: "#00D2D3", label: "Aqua cyan" },
+	{ value: "#54A0FF", label: "Sky highlight" },
+	{ value: "#A29BFE", label: "Lavender" },
+	{ value: "#D1D5DB", label: "Soft gray" },
+];
+
+export function isValidHexColor(v: unknown): v is string {
+	return typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v);
+}
+
 /**
  * GoodNotes letter page (216 mm) fills the iPad width (~1180 pt) ⇒ ~5.5 px/mm:
  * 0.3 mm ≈ 1.6 px, 0.5 mm ≈ 2.7 px.
@@ -399,6 +431,11 @@ function inPalette(palette: readonly PaletteColor[], v: unknown): v is string {
 	return typeof v === "string" && palette.some((c) => c.value === v);
 }
 
+function isValidToolColor(palette: readonly PaletteColor[], v: unknown, legacy: boolean): v is string {
+	if (inPalette(palette, v)) return true;
+	return !legacy && isValidHexColor(v);
+}
+
 /** Clamp a pen width; returns `fallback` for anything that isn't a positive finite number. */
 export function sanitizeWidth(v: unknown, fallback: number): number {
 	const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
@@ -437,7 +474,7 @@ export function sanitizePenFavorites(raw: unknown): PenFavorite[] {
 			id: typeof obj.id === "string" && obj.id.trim() !== "" ? obj.id.trim() : def.id,
 			label: typeof obj.label === "string" && obj.label.trim() !== "" ? obj.label.trim() : def.label,
 			feel: FEELS.includes(obj.feel as PenFeel) ? (obj.feel as PenFeel) : def.feel,
-			color: inPalette(PEN_COLORS, obj.color) ? obj.color : def.color,
+			color: isValidToolColor(PEN_COLORS, obj.color, false) ? obj.color : def.color,
 			width: sanitizeWidth(obj.width, def.width),
 		};
 	});
@@ -464,8 +501,8 @@ export function sanitizeSynced(raw: unknown, opts?: { isIosApp?: boolean }): Syn
 	return {
 		tool: TOOLS.includes(r.tool as ActiveTool) ? (r.tool as ActiveTool) : DEFAULT_SYNCED.tool,
 		penPreset: PRESETS.includes(preset as PenPreset) ? (preset as PenPreset) : DEFAULT_SYNCED.penPreset,
-		penColor: inPalette(PEN_COLORS, r.penColor) ? r.penColor : DEFAULT_SYNCED.penColor,
-		highlighterColor: inPalette(HIGHLIGHTER_COLORS, r.highlighterColor)
+		penColor: isValidToolColor(PEN_COLORS, r.penColor, legacy) ? r.penColor : DEFAULT_SYNCED.penColor,
+		highlighterColor: isValidToolColor(HIGHLIGHTER_COLORS, r.highlighterColor, legacy)
 			? r.highlighterColor
 			: DEFAULT_SYNCED.highlighterColor,
 		highlighterWidth: HL_WIDTHS.includes(r.highlighterWidth as HighlighterWidth)

@@ -194,15 +194,23 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 	}
 
 	updateSettings(patch: Partial<PencilSettings>): void {
-		if (patch.tool !== undefined && patch.tool !== this.settings.tool) this.previousTool = this.settings.tool;
+		const effectivePatch: Partial<PencilSettings> = { ...patch };
+		if (effectivePatch.tool !== undefined && effectivePatch.tool !== "pen") {
+			if (effectivePatch.mathMode === undefined && this.settings.mathMode) effectivePatch.mathMode = false;
+			if (effectivePatch.penShape === undefined && this.settings.penShape !== "freehand") effectivePatch.penShape = "freehand";
+		}
+		if (effectivePatch.tool !== undefined && effectivePatch.tool !== this.settings.tool) this.previousTool = this.settings.tool;
 		// [Stage F/H] Select switches off (and drops its selection) when the full drawing toolbar takes
 		// over ("Mouse draws" toggled) or the ink is hidden — it never stays on behind the scenes.
-		if (this.deskSelecting && (patch.mouseDraws !== undefined || patch.penDevice !== undefined || patch.inkVisible === false)) {
+		if (
+			this.deskSelecting &&
+			(effectivePatch.mouseDraws !== undefined || effectivePatch.penDevice !== undefined || effectivePatch.inkVisible === false)
+		) {
 			this.deskSelecting = false;
 			for (const v of this.inkViews) v.clearSelection();
 		}
-		this.settings = { ...this.settings, ...patch };
-		const { synced, local } = splitPatch(patch);
+		this.settings = { ...this.settings, ...effectivePatch };
+		const { synced, local } = splitPatch(effectivePatch);
 		if (Object.keys(synced).length > 0) void this.saveData(syncedOnly(this.settings));
 		if (Object.keys(local).length > 0) this.saveLocal();
 		this.refreshAll();

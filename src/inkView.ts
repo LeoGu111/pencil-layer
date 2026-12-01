@@ -257,8 +257,11 @@ function paint(el: SVGPathElement, s: Pick<Stroke, "tool" | "style" | "size" | "
 	else el.removeAttribute?.("opacity");
 	if (spec.multiplyLight) el.setAttribute("data-multiply", "1");
 	else el.removeAttribute?.("data-multiply");
-	if (spec.graphiteFilter && s.points && s.points.length > 0) el.setAttribute("filter", `url(#${GRAPHITE_FILTER_ID})`);
-	else el.removeAttribute?.("filter");
+	if (!Platform.isIosApp && spec.graphiteFilter && s.points && s.points.length > 1) {
+		el.setAttribute("filter", `url(#${GRAPHITE_FILTER_ID})`);
+	} else {
+		el.removeAttribute?.("filter");
+	}
 	if (centerline) {
 		el.setAttribute("stroke-width", String(s.size));
 		el.setAttribute("stroke-linecap", "round");
@@ -537,6 +540,7 @@ export class InkView implements PluginValue {
 	private raf = 0;
 	private suppressUntil = 0;
 	private lastPenUpAt = -Infinity;
+	private lastActivePenAt = -Infinity;
 	private writeDimTimer = 0;
 	private penNearTimer = 0;
 	private pendingTap: PendingTap | null = null;
@@ -1413,6 +1417,12 @@ export class InkView implements PluginValue {
 			e.stopPropagation();
 			return;
 		}
+		if (!stylus && e.type === "touchstart") {
+			this.setWritingDim(false, true);
+			if (this.active && this.active.kind !== "drag" && this.active.pen && performance.now() - this.lastActivePenAt > 250) {
+				this.cancelActive();
+			}
+		}
 		if (this.active && e.type === "touchmove" && e.cancelable) {
 			// A resting palm/finger must not scroll the page out from under an active pen stroke,
 			// and a finger dragging the selection must not scroll either.
@@ -1452,7 +1462,7 @@ export class InkView implements PluginValue {
 				for (let i = 0; i < e.touches.length; i++) {
 					const t = e.touches[i];
 					const r = t as Touch & { radiusX?: number; radiusY?: number };
-					if ((r.radiusX && r.radiusX > 28) || (r.radiusY && r.radiusY > 28)) {
+					if ((r.radiusX && r.radiusX > 80) || (r.radiusY && r.radiusY > 80)) {
 						this.multiTouch = null;
 						return;
 					}
@@ -1500,11 +1510,11 @@ export class InkView implements PluginValue {
 		const now = performance.now();
 		const r1 = t1 as Touch & { radiusX?: number; radiusY?: number };
 		const r2 = t2 as Touch & { radiusX?: number; radiusY?: number };
-		if ((r1.radiusX && r1.radiusX > 28) || (r1.radiusY && r1.radiusY > 28)) return false;
-		if ((r2.radiusX && r2.radiusX > 28) || (r2.radiusY && r2.radiusY > 28)) return false;
-		if (now - this.lastPenUpAt < PEN_PINCH_COOLDOWN_MS) {
+		if ((r1.radiusX && r1.radiusX > 80) || (r1.radiusY && r1.radiusY > 80)) return false;
+		if ((r2.radiusX && r2.radiusX > 80) || (r2.radiusY && r2.radiusY > 80)) return false;
+		if (now - this.lastPenUpAt < 180) {
 			const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
-			if (dist < 44) return false;
+			if (dist < 32) return false;
 		}
 		return true;
 	}
@@ -1648,12 +1658,13 @@ export class InkView implements PluginValue {
 		// Never let the editor see it: no caret move, no focus change, no selection.
 		e.preventDefault();
 		e.stopPropagation();
-		// Recover gracefully if iPadOS/WKWebView dropped pointerup on a previous pen contact.
+		// Recover gracefully if iPadOS/WKWebView dropped pointerup on a previous pen contact (pointerId is often reused).
 		if (this.active) {
-			if (e.pointerType === "pen" && this.active.pointerId !== e.pointerId) this.cancelActive();
+			if (e.pointerType === "pen") this.cancelActive();
 			else return;
 		}
 		if (!this.path || !this.store.isLoaded(this.path)) return;
+		if (e.pointerType === "pen") this.lastActivePenAt = performance.now();
 		this.hideHoverReticle();
 		// Clean up any unused tap-to-type padding before starting a stroke.
 		this.tapToType.cleanupUnusedPadding();
@@ -1878,6 +1889,7 @@ export class InkView implements PluginValue {
 			}
 		}
 		const now = performance.now();
+		if (e.pointerType === "pen") this.lastActivePenAt = now;
 		const settings = this.host.getSettings();
 		for (const ev of list) {
 			const [x, y, rawP] = this.toOverlayFast(ev.clientX, ev.clientY, ev.pressure, tf);

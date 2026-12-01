@@ -510,4 +510,64 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(css).toContain(".ink-pages-toolbar.is-slim .pl-full-only");
 		expect(css).toContain(".ink-pages-toolbar .is-hidden");
 	});
+
+	it("exits formula and shape modes cleanly when tapping Pen or switching tools", () => {
+		const h = createHarness({ isMobile: true });
+		const fxBtn = h.visibleButtons().find((b) => (b.getAttribute("aria-label") ?? "").startsWith("Formula mode"))!;
+		const penBtn = h.visibleButtons().find((b) => b.dataset.tool === "pen")!;
+		const eraserBtn = h.visibleButtons().find((b) => b.dataset.tool === "eraser")!;
+
+		// Turn on fx mode, then tap Pen -> exits fx cleanly instead of opening the Pen popover.
+		clickEl(fxBtn);
+		expect(h.getSettings().mathMode).toBe(true);
+		clickEl(penBtn);
+		expect(h.getSettings().mathMode).toBe(false);
+		expect(h.popover()).toBeNull();
+
+		// Turn on fx again, switch to Eraser via bar -> exits fx.
+		clickEl(fxBtn);
+		expect(h.getSettings().mathMode).toBe(true);
+		clickEl(eraserBtn);
+		expect(h.getSettings().tool).toBe("eraser");
+		expect(h.getSettings().mathMode).toBe(false);
+	});
+
+	it("provides decluttered Pen options, working width slider controls, toolbar favorites, and color menu", () => {
+		const h = createHarness({ isMobile: true });
+		const penBtn = h.visibleButtons().find((b) => b.dataset.tool === "pen")!;
+		clickEl(penBtn); // open Pen popover
+		const pop = h.popover();
+		expect(pop).not.toBeNull();
+		const labels = pop!.findAll(() => true).map((el) => el.textContent);
+		expect(labels).not.toContain("Marker");
+		expect(labels).not.toContain("Formula mode (auto LaTeX)");
+
+		// Step width with + button and confirm width updates cleanly.
+		const plusStep = pop!.findAll((el) => el.getAttribute("aria-label") === "Increase stroke width")[0];
+		expect(plusStep).toBeDefined();
+		const beforeW = h.getSettings().penWidths.thin;
+		clickEl(plusStep);
+		expect(h.getSettings().penWidths.thin).toBeCloseTo(beforeW + 0.2, 1);
+
+		// Favorites live directly in the main toolbar and are pin-able via +.
+		const addFavBtn = h.visibleButtons().find((b) => b.hasClass("pl-fav-add"));
+		expect(addFavBtn).toBeDefined();
+		const favSlotCount = h.visibleButtons().filter((b) => b.hasClass("pl-fav-slot")).length;
+		expect(favSlotCount).toBe(4);
+		clickEl(addFavBtn!);
+		expect(h.getSettings().penFavorites.some((f) => Math.abs(f.width - h.getSettings().penWidths.thin) < 0.05)).toBe(true);
+
+		// Open Color picker popover, pick an extended swatch, and verify it applies + closes.
+		const pickerBtn = h.visibleButtons().find((b) => b.hasClass("pl-color-picker-btn"))!;
+		expect(pickerBtn).toBeDefined();
+		clickEl(pickerBtn);
+		const colorPop = h.popover();
+		expect(colorPop).not.toBeNull();
+		expect(colorPop!.hasClass("pl-popover-color")).toBe(true);
+		const skyBtn = colorPop!.findAll((el) => el.getAttribute("aria-label") === "Sky")[0];
+		expect(skyBtn).toBeDefined();
+		clickEl(skyBtn);
+		expect(h.getSettings().penColor).toBe("#0EA5E9");
+		expect(h.popover()).toBeNull();
+	});
 });

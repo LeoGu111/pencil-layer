@@ -1027,3 +1027,70 @@ describe("geometry guide transient drag and reset", () => {
 		expect(getSettings().rulerAngle).toBe(0);
 	});
 });
+
+describe("iPad real-device pinch, scroll recovery, and consecutive reused-pointerId strokes", () => {
+	it("pinch-to-zoom works with realistic iPad finger radii (35-45 px) and does not get blocked as palm", () => {
+		const { scrollDOM, ink } = makeEditor({ tool: "pen", doubleTapEraser: false });
+		const touchStart = Object.assign(new Event("touchstart", { cancelable: true }), {
+			touches: [
+				{ touchType: "direct", identifier: 1, clientX: 100, clientY: 200, radiusX: 38, radiusY: 40 },
+				{ touchType: "direct", identifier: 2, clientX: 200, clientY: 200, radiusX: 36, radiusY: 39 },
+			],
+			changedTouches: [
+				{ touchType: "direct", identifier: 2, clientX: 200, clientY: 200, radiusX: 36, radiusY: 39 },
+			],
+		});
+		scrollDOM.dispatchEvent(touchStart);
+		const touchMoveActivate = Object.assign(new Event("touchmove", { cancelable: true }), {
+			touches: [
+				{ touchType: "direct", identifier: 1, clientX: 95, clientY: 200, radiusX: 38, radiusY: 40 },
+				{ touchType: "direct", identifier: 2, clientX: 205, clientY: 200, radiusX: 36, radiusY: 39 },
+			],
+			changedTouches: [
+				{ touchType: "direct", identifier: 2, clientX: 205, clientY: 200, radiusX: 36, radiusY: 39 },
+			],
+		});
+		scrollDOM.dispatchEvent(touchMoveActivate);
+		const touchMoveZoom = Object.assign(new Event("touchmove", { cancelable: true }), {
+			touches: [
+				{ touchType: "direct", identifier: 1, clientX: 40, clientY: 200, radiusX: 38, radiusY: 40 },
+				{ touchType: "direct", identifier: 2, clientX: 260, clientY: 200, radiusX: 36, radiusY: 39 },
+			],
+			changedTouches: [
+				{ touchType: "direct", identifier: 2, clientX: 260, clientY: 200, radiusX: 36, radiusY: 39 },
+			],
+		});
+		scrollDOM.dispatchEvent(touchMoveZoom);
+		expect(ink.getZoom()).toBeGreaterThan(1.5);
+	});
+
+	it("recovers from a dropped pointerup on consecutive pen strokes reusing the same pointerId and unlocks finger scrolling", () => {
+		const { pointer, scrollDOM, addStroke } = makeEditor({ tool: "pen", doubleTapEraser: false });
+		// First stroke with pointerId=1 drops pointerup.
+		pointer("pointerdown", 1, 20, 20);
+		pointer("pointermove", 1, 60, 20);
+
+		// Second stroke reuses pointerId=1 on iPadOS -> must recover cleanly and commit.
+		pointer("pointerdown", 1, 25, 40);
+		pointer("pointermove", 1, 80, 40);
+		pointer("pointerup", 1, 80, 40);
+		expect(addStroke).toHaveBeenCalledTimes(1);
+
+		// Another dropped pointerup followed by idle >250ms then finger touch must allow scrolling.
+		pointer("pointerdown", 1, 30, 60);
+		pointer("pointermove", 1, 70, 60);
+		vi.advanceTimersByTime(300);
+		const finger = { touchType: "direct", identifier: 9, clientX: 150, clientY: 300, radiusX: 35, radiusY: 35 };
+		scrollDOM.dispatchEvent(
+			Object.assign(new Event("touchstart", { cancelable: true }), {
+				touches: [finger],
+				changedTouches: [finger],
+			}),
+		);
+		const tm = Object.assign(new Event("touchmove", { cancelable: true }), {
+			touches: [{ ...finger, clientY: 220 }],
+			changedTouches: [{ ...finger, clientY: 220 }],
+		});
+		expect(scrollDOM.dispatchEvent(tm)).toBe(true);
+	});
+});
