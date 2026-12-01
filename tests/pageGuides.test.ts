@@ -188,12 +188,14 @@ function setupEditorGuides(opts: { inlineTitleVisible: boolean; scrollerTopPaddi
 			pendingMeasure = spec;
 		},
 	};
+	const note = emptyInk();
 	const host = {
 		store: {
 			subscribe: vi.fn(() => () => {}),
 			load: () => new Promise(() => {}),
 			isLoaded: () => true,
-			get: emptyInk,
+			get: () => note,
+			setPageCount: (path: string, count: number) => { note.pageCount = count; },
 			allStrokes: () => [],
 			setContentWidth: vi.fn(),
 		},
@@ -215,7 +217,7 @@ function setupEditorGuides(opts: { inlineTitleVisible: boolean; scrollerTopPaddi
 	flushMeasure();
 	const svg = sizerEl.querySelector(".ink-pages-overlay")!;
 	const guides = svg.querySelector(".pl-guides")!;
-	return { ink, svg, guides, sizerTop, docTop, flushMeasure };
+	return { ink, scrollDOM, note, svg, guides, sizerTop, docTop, flushMeasure };
 }
 
 afterEach(() => {
@@ -223,6 +225,23 @@ afterEach(() => {
 });
 
 describe("pageGuides", () => {
+	it("appends one sheet after a single finger swipes past the bottom of Test.md", () => {
+		const { scrollDOM, note } = setupEditorGuides({ inlineTitleVisible: false });
+		Object.assign(scrollDOM, { scrollHeight: 3200, scrollTop: 2400 });
+		const touch = (type: string, y: number) => {
+			const finger = { clientX: 120, clientY: y, identifier: 1 };
+			scrollDOM.dispatchEvent(Object.assign(new Event(type), {
+				changedTouches: [finger], touches: type === "touchend" ? [] : [finger],
+			}));
+		};
+		touch("touchstart", 400);
+		touch("touchend", 390);
+		expect(note.pageCount).toBeUndefined();
+		touch("touchstart", 400);
+		touch("touchend", 300);
+		expect(note.pageCount).toBe(4); // 2200 px of existing text already spans three sheets
+	});
+
 	it("computes exact PDF-matching dimensions for A4 and A3 portrait/landscape", () => {
 		const a4 = pageGuideMetrics("A4")!;
 		const a3 = pageGuideMetrics("A3")!;
@@ -273,7 +292,7 @@ describe("pageGuides", () => {
 			lowestInkY: 0,
 			extraPages: 2,
 		});
-		expect(blankPad).toBeGreaterThanOrEqual(a4.height * 2);
+		expect(blankPad + 24).toBe(a4.height * 2);
 
 		const inkPad = computeCanvasBottomPadding({
 			format: "A4",

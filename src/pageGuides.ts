@@ -118,10 +118,8 @@ export function computeCanvasBottomPadding(opts: {
 	const metrics = pageGuideMetrics(opts.format);
 	const pageH = metrics ? metrics.height : Math.max(760, Math.round(opts.viewportHeight || 900));
 	const docH = Math.max(0, opts.docHeight);
-	const minPages = Math.max(2, opts.extraPages);
-	const inkPages = opts.lowestInkY > 0 ? Math.ceil((opts.lowestInkY + pageH * 0.65) / pageH) : 0;
-	const targetTotalH = Math.max(minPages * pageH + 120, inkPages * pageH + 120, docH + Math.round(pageH * 0.85));
-	return Math.max(Math.round(pageH * 0.85), Math.ceil(targetTotalH - docH));
+	const pages = Math.max(1, opts.extraPages, Math.ceil(Math.max(docH, opts.lowestInkY) / pageH));
+	return Math.max(0, Math.ceil(pages * pageH - docH));
 }
 
 /** Compute complete sheet frame & dashed break coordinates for the editor overlay dimensions. */
@@ -136,13 +134,10 @@ export function buildPageGuideLayout(
 	if (!metrics) return null;
 	const h = metrics.height;
 	const originY = Number.isFinite(startY) ? Math.min(0, startY) : 0;
-	const maxBreaks = 60;
+	const pageCount = Math.max(1, Math.ceil((overlayHeight - originY) / h));
 	const horizontalBreaks: number[] = [];
-	for (let y = originY + h; y <= Math.max(overlayHeight + 40, originY + h) && horizontalBreaks.length < maxBreaks; y += h) {
-		horizontalBreaks.push(y);
-	}
-	const pageCount = Math.max(1, horizontalBreaks.length);
-	const endY = Math.max(overlayHeight, horizontalBreaks[horizontalBreaks.length - 1] ?? originY + h);
+	for (let n = 1; n < pageCount && n <= 60; n++) horizontalBreaks.push(originY + n * h);
+	const endY = originY + pageCount * h;
 	const totalHeight = endY - originY;
 	const overflow = overlayWidth > metrics.width + 2;
 	const effectiveVisible = visibleWidth && visibleWidth > 40 ? visibleWidth : overlayWidth;

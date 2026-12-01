@@ -2,6 +2,10 @@
 
 Kopiere diese Datei als eigene Notiz in einen Test-Vault. Der lokale Build besteht aus `main.js`, `manifest.json` und `styles.css`. Erzeuge ihn mit `npm run build` und verwende diese drei Dateien gemeinsam im Plugin-Ordner des Test-Vaults.
 
+## A4-Blatt anhängen
+
+Wähle A4 und scrolle mit einem Finger bis zum unteren Rand des letzten Blatts. Hebe den Finger an und wische dort noch einmal nach oben. Unter dem bisherigen Blatt soll genau ein neues A4-Blatt erscheinen. Zeichne auf diesem Blatt mit dem Pencil, scrolle sofort mit einem Finger weiter und öffne die Notiz erneut. Prüfe Seitenzahl und Position der Zeichnung.
+
 ## Rechnung
 
 Schreibe mit dem Apple Pencil die Nebenrechnung unter diesen Absatz und zeichne einen Pfeil auf **Ergebnis**. Scrolle unmittelbar danach mit einem Finger und schreibe an der neuen Position weiter. Prüfe, ob der Finger scrollt, der Stift weiterzeichnet und der Textcursor an seiner Position bleibt.

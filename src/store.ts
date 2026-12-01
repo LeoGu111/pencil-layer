@@ -459,6 +459,13 @@ export class InkStore {
 		return true;
 	}
 
+	setPageCount(path: string, count: number): void {
+		const e = this.entries.get(path);
+		if (!e || !Number.isSafeInteger(count) || count <= (e.ink.pageCount ?? 1)) return;
+		e.ink.pageCount = count;
+		this.changed(path, e, { type: "meta" });
+	}
+
 	/** Record the content width (not undoable). */
 	setContentWidth(path: string, width: number): void {
 		const e = this.entries.get(path);
@@ -688,6 +695,11 @@ export class InkStore {
 				return;
 			}
 			const baseInk = e.readOnly ? null : parseInkFile(e.lastSaved);
+			const localPages = e.ink.pageCount ?? 1;
+			const remotePages = remote.pageCount ?? 1;
+			const pages = localPages === (baseInk?.pageCount ?? 1) ? remotePages : Math.max(localPages, remotePages);
+			if (pages > 1) e.ink.pageCount = pages;
+			else delete e.ink.pageCount;
 			const base = baseInk?.strokes ?? [];
 			const before = e.ink.strokes.slice();
 			const merged = mergeStrokes(base, before, remote.strokes);
@@ -709,7 +721,7 @@ export class InkStore {
 			this.pruneHistory(e);
 			// Unsaved local edits survive the merge and get written back on the normal debounce.
 			if (e.dirty) this.schedule(path, e);
-			changed = added.length > 0 || removed.length > 0 || !sameOrder(before, merged) || layoutChanged;
+			changed = added.length > 0 || removed.length > 0 || !sameOrder(before, merged) || layoutChanged || pages !== localPages;
 			if (changed) this.emit(path, { type: "sync", added, removed });
 		};
 		e.saving = e.saving.then(run, run).catch((err) => this.onError(err, `reload failed for ${path}`));

@@ -163,6 +163,8 @@ export interface InkSpace {
  * encoding per stroke); `serializeInkFile` always writes `INK_VERSION`.
  */
 export interface InkFile {
+	/** Minimum number of editor sheets requested for this note. */
+	pageCount?: number;
 	version: 1 | 2;
 	/** Width of `.cm-content` when strokes were drawn. Recorded for later scaling (unused in M1). */
 	contentWidth: number;
@@ -173,7 +175,7 @@ export interface InkFile {
 
 /** Nothing worth a sidecar (no strokes, no spaces). */
 export function isEmptyInk(ink: InkFile): boolean {
-	return ink.strokes.length === 0 && (ink.spaces?.length ?? 0) === 0;
+	return (ink.pageCount ?? 1) <= 1 && ink.strokes.length === 0 && (ink.spaces?.length ?? 0) === 0;
 }
 
 /** Stage K: smallest space height (px). */
@@ -502,6 +504,7 @@ export function parseInkFile(text: string | null | undefined, report?: ParseRepo
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return bad();
 	const r = raw as Record<string, unknown>;
 	const ink = emptyInk();
+	if (isNum(r.pageCount) && Number.isSafeInteger(r.pageCount) && r.pageCount > 1) ink.pageCount = r.pageCount;
 	if (isNum(r.contentWidth) && r.contentWidth > 0) ink.contentWidth = r.contentWidth;
 	if (!Array.isArray(r.strokes)) {
 		if (report) report.malformed = true;
@@ -577,6 +580,7 @@ export interface DiskStroke {
 
 /** Disk (v2) form of a whole sidecar. */
 export interface DiskInkFile {
+	pageCount?: number;
 	version: typeof INK_VERSION;
 	contentWidth: number;
 	strokes: DiskStroke[];
@@ -614,6 +618,7 @@ export function serializeInkFile(ink: InkFile): string {
 		contentWidth: round(ink.contentWidth || 0, 2),
 		strokes: ink.strokes.map(serializeStroke),
 	};
+	if (ink.pageCount && ink.pageCount > 1) out.pageCount = ink.pageCount;
 	if (ink.spaces && ink.spaces.length > 0) {
 		out.spaces = ink.spaces.map((p) => ({
 			id: p.id,

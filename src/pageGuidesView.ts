@@ -6,7 +6,7 @@ import type { EditorView } from "@codemirror/view";
 import { docOf, svgEl } from "./dom";
 import type { BBox } from "./geometry";
 import type { InkFile, Stroke } from "./model";
-import { buildPageGuideLayout, computeCanvasBottomPadding, PageGuideFormat } from "./pageGuides";
+import { buildPageGuideLayout, computeCanvasBottomPadding, pageGuideMetrics, PageGuideFormat } from "./pageGuides";
 import { PaperTemplate, paperPatternSpec } from "./paperTemplate";
 import type { PencilSettings } from "./settings";
 
@@ -72,7 +72,7 @@ function appendPaperPattern(
 export class PageGuidesController {
 	readonly group: SVGGElement;
 	private pageGuideKey = "";
-	private extraPages = 2;
+	pageCount = 1;
 	private lastBottomPad = -1;
 
 	constructor(private readonly view: EditorView) {
@@ -80,19 +80,9 @@ export class PageGuidesController {
 	}
 
 	resetForNote(): void {
-		this.extraPages = 2;
+		this.pageCount = 1;
 		this.lastBottomPad = -1;
 		this.pageGuideKey = "";
-	}
-
-	addBlankPage(): void {
-		this.extraPages = Math.min(40, this.extraPages + 1);
-	}
-
-	bumpIfNearBottom(boxMaxY: number, geoHeight: number): void {
-		if (boxMaxY > geoHeight - 320) {
-			this.extraPages = Math.min(40, this.extraPages + 1);
-		}
 	}
 
 	/**
@@ -105,12 +95,13 @@ export class PageGuidesController {
 		hasPath: boolean,
 		placeY: (s: Stroke) => number,
 		boxOf: (s: Stroke) => BBox,
+		guideStartY = 0,
 	): void {
 		const cd = this.view.contentDOM;
 		if (!cd || !cd.style) return;
 		if (!hasPath || !settings.inkVisible) {
-			if (this.lastBottomPad !== 0) {
-				this.lastBottomPad = 0;
+			if (this.lastBottomPad !== -1 || cd.classList?.contains("pl-canvas-room")) {
+				this.lastBottomPad = -1;
 				this.clearCanvasRoomDom(cd);
 			}
 			return;
@@ -125,15 +116,19 @@ export class PageGuidesController {
 				if (top + b.maxY > lowestInkY) lowestInkY = top + b.maxY;
 			}
 		}
-		const docH = (this.view.contentHeight ?? 0) / (this.view.scaleY || 1);
+		const padding = this.view.documentPadding;
+		const docH = Math.max(0, ((this.view.contentHeight ?? 0) - (padding?.top ?? 0) - (padding?.bottom ?? 0)) / (this.view.scaleY || 1) - guideStartY);
+		const viewportHeight = sd.clientHeight || 900;
 		const pad = computeCanvasBottomPadding({
 			format: settings.pageGuide,
 			docHeight: docH,
-			viewportHeight: sd.clientHeight || 900,
-			lowestInkY,
-			extraPages: this.extraPages,
+			viewportHeight,
+			lowestInkY: lowestInkY - guideStartY,
+			extraPages: ink?.pageCount ?? 1,
 		});
-		if (Math.abs(pad - this.lastBottomPad) >= 8) {
+		const pageH = pageGuideMetrics(settings.pageGuide)?.height ?? Math.max(760, viewportHeight);
+		this.pageCount = Math.round((docH + pad) / pageH);
+		if (pad !== this.lastBottomPad) {
 			this.lastBottomPad = pad;
 			cd.classList?.add("pl-canvas-room");
 			if (typeof cd.setCssProps === "function") {
@@ -159,11 +154,11 @@ export class PageGuidesController {
 		const leftMargin = Math.max(0, Math.round(geo.left));
 		const startKey = Math.round(geo.guideStartY);
 		const labelAbove = geo.guideRoomAbove >= GUIDE_TOP_LABEL_CLEARANCE;
-		const key = `${fmt}:${paperTemplate}:${Math.round(geo.width)}x${Math.round(geo.height)}:${visW}:${leftMargin}:${startKey}:${labelAbove ? 1 : 0}`;
+		const key = `${this.pageCount}:${fmt}:${paperTemplate}:${Math.round(geo.width)}x${Math.round(geo.height)}:${visW}:${leftMargin}:${startKey}:${labelAbove ? 1 : 0}`;
 		if (key === this.pageGuideKey) return;
 		this.pageGuideKey = key;
 		this.group.replaceChildren();
-		const layout = buildPageGuideLayout(fmt, geo.width, geo.height, Math.max(200, visW - leftMargin), geo.guideStartY);
+		const layout = buildPageGuideLayout(fmt, geo.width, geo.guideStartY + this.pageCount * (pageGuideMetrics(fmt)?.height ?? 0), Math.max(200, visW - leftMargin), geo.guideStartY);
 
 		if (paperTemplate !== "none") {
 			const patX = layout ? layout.paperLeftX : 0;
@@ -213,6 +208,7 @@ export class PageGuidesController {
 		addLine("pl-guide-line pl-guide-paper", paperLeft, startY, paperLeft, endY);
 		addLine("pl-guide-line pl-guide-paper", paperRight, startY, paperRight, endY);
 		addLine("pl-guide-line pl-guide-paper", paperLeft, startY, paperRight, startY);
+		addLine("pl-guide-line pl-guide-paper", paperLeft, endY, paperRight, endY);
 		// Subtle inner print margin lines (1 cm inside left & right edges)
 		addLine("pl-guide-line pl-guide-print-margin", 0, startY, 0, endY);
 		addLine("pl-guide-line pl-guide-print-margin", sheetW, startY, sheetW, endY);

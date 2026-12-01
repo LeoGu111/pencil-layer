@@ -98,6 +98,13 @@ describe("InkStore", () => {
 		return t === undefined ? undefined : parseInkFile(t);
 	};
 
+	it("reopens appended blank sheets even before the first pen stroke", async () => {
+		await store.load(NOTE);
+		store.setPageCount(NOTE, 2);
+		await store.flush(NOTE);
+		expect((await new InkStore(fs, { timers }).load(NOTE)).pageCount).toBe(2);
+	});
+
 	it("computes sidecar paths", () => {
 		expect(sidecarPath(NOTE)).toBe(SIDE);
 		expect(store.sidecarPath("a.md")).toBe(".pencil/a.md.json");

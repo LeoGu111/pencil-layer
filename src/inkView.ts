@@ -545,6 +545,7 @@ export class InkView implements PluginValue {
 	private penNearTimer = 0;
 	private pendingTap: PendingTap | null = null;
 	/** Multi-finger tap tracking for 2-finger Undo / 3-finger Redo. */
+	private pageSwipe: Touch | null = null;
 	private multiTouch: { count: 2 | 3; downAt: number; starts: Map<number, XY>; maxMove: number } | null = null;
 	/** Ink finished recently (overlay bbox + time): taps near it are handwriting, not a double tap. */
 	private recentInk: RecentInk[] = [];
@@ -858,6 +859,7 @@ export class InkView implements PluginValue {
 
 	private attach(path: string | null): void {
 		this.path = path;
+		this.pageSwipe = null;
 		this.pageGuides.resetForNote();
 		this.zoomCtrl.resetForNote();
 		const token = ++this.attachToken;
@@ -1079,7 +1081,7 @@ export class InkView implements PluginValue {
 			write: ({ geo, lineTops }: { geo: Geometry; lineTops: Map<number, number> }) => {
 				this.measuredLineTops = lineTops;
 				try {
-					this.syncCanvasRoom();
+					this.syncCanvasRoom(geo.guideStartY);
 					this.render(geo);
 					this.geometryGuides.render(!!this.path);
 					this.zoomCtrl.syncMargin();
@@ -1093,13 +1095,13 @@ export class InkView implements PluginValue {
 
 	/** Add one more blank page height at the bottom of the editor canvas so you can keep scrolling. */
 	addBlankPage(): void {
-		this.pageGuides.addBlankPage();
-		this.syncCanvasRoom();
+		if (!this.path || !this.store.isLoaded(this.path)) return;
+		this.store.setPageCount(this.path, Math.max(this.pageGuides.pageCount, this.store.get(this.path)?.pageCount ?? 1) + 1);
 		this.scheduleRender();
 	}
 
 	/** Ensure `.cm-content` has scrollable bottom room when ink is visible. */
-	private syncCanvasRoom(): void {
+	private syncCanvasRoom(guideStartY: number): void {
 		const ink = this.path ? this.store.get(this.path) : undefined;
 		this.pageGuides.syncCanvasRoom(
 			ink,
@@ -1107,6 +1109,7 @@ export class InkView implements PluginValue {
 			!!this.path,
 			(st) => this.place(st)[1],
 			(st) => shapeOf(st).box,
+			guideStartY,
 		);
 	}
 
@@ -1408,6 +1411,29 @@ export class InkView implements PluginValue {
 		}
 		// Never let stylus touch events trigger iPadOS Scribble over ruler/guide controls.
 		const uiHit = this.isUiTarget(e.target, stylus ? "pen" : "touch");
+		if (uiHit || stylus || this.active || this.geometryGuides.isManipulating() || e.touches.length > 1 || e.type === "touchcancel") {
+			this.pageSwipe = null;
+		} else if (e.type === "touchstart") {
+			const sd = this.view.scrollDOM;
+			const atBottom = sd.scrollTop + sd.clientHeight >= sd.scrollHeight - 4;
+			const settings = this.host.getSettings();
+			this.pageSwipe = atBottom && settings.inkVisible && settings.pageGuide !== "off" ? e.touches[0] : null;
+		} else if (e.type === "touchend") {
+			const start = this.pageSwipe;
+			this.pageSwipe = null;
+			const end = e.changedTouches[0];
+			if (start && end && start.identifier === end.identifier) {
+				const distance = start.clientY - end.clientY;
+				if (distance >= 64 && distance > Math.abs(start.clientX - end.clientX)) {
+					this.addBlankPage();
+					const sd = this.view.scrollDOM;
+					const path = this.path;
+					winOf(this.view).requestAnimationFrame(() => {
+						if (!this.destroyed && this.path === path) sd.scrollTop += Math.min(distance, sd.clientHeight);
+					});
+				}
+			}
+		}
 		if (uiHit && !(stylus && this.geometryGuides.isUiTarget(e.target, "pen"))) return;
 		if (stylus) {
 			this.multiTouch = null;
@@ -2350,7 +2376,6 @@ export class InkView implements PluginValue {
 				},
 			});
 		}
-		if (box && this.geo) this.pageGuides.bumpIfNearBottom(box.maxY, this.geo.height);
 		if (a.tool === "pen" && !a.snap && settings.mathMode) {
 			this.formulaBar.recordPenStroke(stroke.id);
 		}
