@@ -88,7 +88,7 @@ export function planSlices(height: number, extents: readonly Band[], o: SliceOpt
 	const P = Math.max(1, o.pageHeight);
 	const window = o.window ?? P / 4;
 	const minFirst = o.minFirst ?? Math.max(P / 5, 96);
-	const breakFirst = o.firstRoom < minFirst;
+	const breakFirst = o.firstRoom <= 0 || o.firstRoom < minFirst;
 	let room = breakFirst ? P : Math.min(o.firstRoom, P);
 	const slices: Band[] = [];
 	let start = 0;

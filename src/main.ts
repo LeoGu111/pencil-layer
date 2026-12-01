@@ -195,6 +195,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 
 	updateSettings(patch: Partial<PencilSettings>): void {
 		const effectivePatch: Partial<PencilSettings> = { ...patch };
+		if (patch.tool && !patch.paperInput && this.settings.paperInput !== "ink") effectivePatch.paperInput = "ink";
 		if (effectivePatch.tool !== undefined && effectivePatch.tool !== "pen") {
 			if (effectivePatch.mathMode === undefined && this.settings.mathMode) effectivePatch.mathMode = false;
 			if (effectivePatch.penShape === undefined && this.settings.penShape !== "freehand") effectivePatch.penShape = "freehand";

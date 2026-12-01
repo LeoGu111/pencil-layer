@@ -196,6 +196,8 @@ export class InkToolbar {
 	/** [Stage F] slim desktop variant: Draw with mouse, Select tool, Show/Hide ink, and desktop Mouse draws toggle. */
 	private readonly mouseDrawBtn: HTMLElement;
 	private readonly selectBtn: HTMLElement;
+	private readonly inputBtn: HTMLElement;
+	private readonly textBtn: HTMLElement;
 	private readonly eyeBtn: HTMLElement;
 	private readonly mouseBtn: HTMLElement;
 	private shownEye: boolean | null = null;
@@ -276,6 +278,17 @@ export class InkToolbar {
 		this.barEl.createDiv({ cls: "pl-sep" });
 
 		const tools = this.barEl.createDiv({ cls: "pl-group pl-tools" });
+		this.inputBtn = this.button(tools, "pencil-line", "Enable or disable handwriting", () => {
+			this.closePopover();
+			this.host.updateSettings({ paperInput: this.host.getSettings().paperInput === "ink" ? "off" : "ink" });
+		});
+		this.textBtn = this.button(tools, "type", "Place or edit a text box", () => {
+			this.closePopover();
+			this.host.updateSettings(this.host.getSettings().paperInput === "text"
+				? { paperInput: "off" } : { paperInput: "text", inkVisible: true });
+		});
+		this.inputBtn.addClass("pl-tool");
+		this.textBtn.addClass("pl-tool");
 		this.mouseDrawBtn = this.button(tools, "pen-line", "Draw with mouse (show pen & drawing tools)", () => {
 			this.closePopover();
 			this.host.updateSettings({ mouseDraws: true, tool: "pen" });
@@ -367,6 +380,10 @@ export class InkToolbar {
 
 	refresh(): void {
 		const s = this.host.getSettings();
+		for (const [button, mode] of [[this.inputBtn, "ink"], [this.textBtn, "text"]] as const) {
+			button.toggleClass("is-active", s.paperInput === mode);
+			button.setAttribute("aria-pressed", String(s.paperInput === mode));
+		}
 		this.el.toggleClass("is-hidden", !s.toolbarVisible);
 		if (!s.toolbarVisible) this.closePopover();
 		this.el.toggleClass("is-collapsed", s.toolbarCollapsed);
@@ -427,7 +444,7 @@ export class InkToolbar {
 		this.geometryBtn.toggleClass("is-active", s.tool === "pen" && s.penShape !== "freehand");
 		this.mathBtn.toggleClass("is-active", s.mathMode);
 		for (const [tool, b] of this.toolBtns) {
-			b.toggleClass("is-active", tool === s.tool);
+			b.toggleClass("is-active", s.paperInput === "ink" && tool === s.tool);
 			b.toggleClass("is-open", tool === this.popoverKind);
 		}
 		this.applyOrientation(this.drag?.edge ?? s.toolbarEdge);
@@ -1692,6 +1709,11 @@ export class InkToolbar {
 	private toolButton(parent: HTMLElement, tool: ActiveTool): void {
 		const b = this.button(parent, TOOL_ICONS[tool], TOOL_LABELS[tool], () => {
 			const s = this.host.getSettings();
+			if (s.paperInput && s.paperInput !== "ink") {
+				this.closePopover();
+				this.host.updateSettings({ tool, paperInput: "ink", mathMode: false });
+				return;
+			}
 			if (tool === "pen" && s.tool === "pen" && (s.mathMode || s.penShape !== "freehand")) {
 				this.closePopover();
 				this.host.updateSettings({ tool: "pen", mathMode: false, penShape: "freehand" });

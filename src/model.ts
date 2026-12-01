@@ -162,7 +162,16 @@ export interface InkSpace {
  * In-memory ink of one note. `version` is informational in memory (the loader detects the point
  * encoding per stroke); `serializeInkFile` always writes `INK_VERSION`.
  */
+export interface PaperTextBox {
+	id: string;
+	anchor: Anchor;
+	x: number;
+	y: number;
+	value: string;
+}
+
 export interface InkFile {
+	textBoxes?: PaperTextBox[];
 	/** Minimum number of editor sheets requested for this note. */
 	pageCount?: number;
 	version: 1 | 2;
@@ -175,7 +184,7 @@ export interface InkFile {
 
 /** Nothing worth a sidecar (no strokes, no spaces). */
 export function isEmptyInk(ink: InkFile): boolean {
-	return (ink.pageCount ?? 1) <= 1 && ink.strokes.length === 0 && (ink.spaces?.length ?? 0) === 0;
+	return !ink.textBoxes?.length && (ink.pageCount ?? 1) <= 1 && ink.strokes.length === 0 && (ink.spaces?.length ?? 0) === 0;
 }
 
 /** Stage K: smallest space height (px). */
@@ -504,6 +513,19 @@ export function parseInkFile(text: string | null | undefined, report?: ParseRepo
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return bad();
 	const r = raw as Record<string, unknown>;
 	const ink = emptyInk();
+	if (Array.isArray(r.textBoxes)) {
+		const ids = new Set<string>();
+		for (const box of r.textBoxes as Record<string, unknown>[]) {
+			const anchor = parseAnchor(box?.anchor);
+			if (!anchor || typeof box.id !== "string" || !box.id || ids.has(box.id) ||
+				typeof box.value !== "string" || !isNum(box.x) || !isNum(box.y)) {
+				if (report) report.dropped++;
+				continue;
+			}
+			ids.add(box.id);
+			(ink.textBoxes ??= []).push({ id: box.id, anchor, x: box.x, y: box.y, value: box.value });
+		}
+	}
 	if (isNum(r.pageCount) && Number.isSafeInteger(r.pageCount) && r.pageCount > 1) ink.pageCount = r.pageCount;
 	if (isNum(r.contentWidth) && r.contentWidth > 0) ink.contentWidth = r.contentWidth;
 	if (!Array.isArray(r.strokes)) {
@@ -580,6 +602,7 @@ export interface DiskStroke {
 
 /** Disk (v2) form of a whole sidecar. */
 export interface DiskInkFile {
+	textBoxes?: PaperTextBox[];
 	pageCount?: number;
 	version: typeof INK_VERSION;
 	contentWidth: number;
@@ -618,6 +641,7 @@ export function serializeInkFile(ink: InkFile): string {
 		contentWidth: round(ink.contentWidth || 0, 2),
 		strokes: ink.strokes.map(serializeStroke),
 	};
+	if (ink.textBoxes?.length) out.textBoxes = ink.textBoxes;
 	if (ink.pageCount && ink.pageCount > 1) out.pageCount = ink.pageCount;
 	if (ink.spaces && ink.spaces.length > 0) {
 		out.spaces = ink.spaces.map((p) => ({

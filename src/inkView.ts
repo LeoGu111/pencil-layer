@@ -20,7 +20,8 @@
 import { EditorView, PluginValue, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import type { Extension, Text } from "@codemirror/state";
 import { Platform, editorInfoField } from "obsidian";
-import { InkFile, PenStyle, Point, Stroke, Tool, hashLine, isEmptyInk, newId, penStyleOf, resolveAnchor } from "./model";
+import { PaperTextLayer, boxHeight } from "./paperText";
+import { InkFile, PaperTextBox, PenStyle, Point, Stroke, Tool, hashLine, isEmptyInk, newId, penStyleOf, resolveAnchor } from "./model";
 import { BBox, bbox, dashArray, hitTestStrokeSegment, isCenterline, isDashed, strokeToPath } from "./geometry";
 import type { AssistantLaunchOptions } from "./aiAssistant";
 import { computedStyleOf, docOf, isDomElement, isDomNode, svgEl, winOf } from "./dom";
@@ -152,6 +153,12 @@ export interface InkHost {
 
 /** Extra margin (px) around the CM viewport within which strokes are rendered. */
 const CULL_MARGIN = 400;
+const PAGE_SWIPE_DISTANCE = 64;
+
+function pageSwipeDistance(start: Touch, finger: Touch): number {
+	const dy = start.clientY - finger.clientY;
+	return start.identifier === finger.identifier && dy > Math.abs(start.clientX - finger.clientX) ? dy : 0;
+}
 /** How long compat mouse events are swallowed after a pen/mouse ink stroke ends. */
 const SUPPRESS_MS = 600;
 /** The pen counts as "still" for snap-to-shape while it stays within this radius (px). */
@@ -390,8 +397,6 @@ interface DrawInput extends TapTrack {
 	/** Pressure EMA smoother and locked pressure-simulation state. */
 	pressureSmoother: PressureSmoother;
 	hasRealPressure: boolean;
-	/** Ephemeral predicted tip points from `getPredictedEvents()` (never committed). */
-	predictedTip: SPoint[];
 	/** Raw freehand points captured right before draw-and-hold shape snapping (for Undo-Snap). */
 	preSnapPoints?: Point[];
 	/** Throttling state for live highlighter text-snap. */
@@ -535,6 +540,7 @@ export class InkView implements PluginValue {
 	/** Elements faded as scribble-erase candidates. */
 	private faded: SVGPathElement[] = [];
 
+	private readonly boxLayer: PaperTextLayer;
 	private active: ActiveInput | null = null;
 	private strokeTransform: CachedTransform | null = null;
 	private raf = 0;
@@ -544,8 +550,8 @@ export class InkView implements PluginValue {
 	private writeDimTimer = 0;
 	private penNearTimer = 0;
 	private pendingTap: PendingTap | null = null;
-	/** Multi-finger tap tracking for 2-finger Undo / 3-finger Redo. */
 	private pageSwipe: Touch | null = null;
+	/** Multi-finger tap tracking for 2-finger Undo / 3-finger Redo. */
 	private multiTouch: { count: 2 | 3; downAt: number; starts: Map<number, XY>; maxMove: number } | null = null;
 	/** Ink finished recently (overlay bbox + time): taps near it are handwriting, not a double tap. */
 	private recentInk: RecentInk[] = [];
@@ -687,7 +693,15 @@ export class InkView implements PluginValue {
 		});
 
 		// Keep ruler/guide BELOW pen ink (`gPen` / `gPenLive`) so lines drawn along the edge stay 100% visible!
-		this.svg.append(this.pageGuides.group, this.gHl, this.gHlLive, this.geometryGuides.group, this.gPen, this.gPenLive, this.gUi);
+		this.boxLayer = new PaperTextLayer(doc,
+			(x, y) => this.clientToOverlay(x, y, this.svg.getBoundingClientRect()),
+			(x, y) => {
+				const { anchor, top } = this.anchorFor([[x, y]]);
+				return { anchor, x, y: y - top };
+			},
+			box => { if (this.path) this.store.setTextBox(this.path, box); },
+			() => (this.path && this.store.get(this.path)?.textBoxes) || []);
+		this.svg.append(this.pageGuides.group, this.gHl, this.gHlLive, this.geometryGuides.group, this.gPen, this.gPenLive, this.gUi, this.boxLayer.group);
 		this.zoomCtrl = new ZoomController(view, this.svg, {
 			getOverlayGeo: () => this.geo,
 			getPaperEdge: () => this.pageGuides.paperTopEdge,
@@ -767,6 +781,7 @@ export class InkView implements PluginValue {
 	}
 
 	destroy(): void {
+		this.clearPageSwipe();
 		// A tap dot waiting for a possible second tap still belongs to this (valid) document.
 		this.flushPendingTap();
 		this.destroyed = true;
@@ -810,7 +825,12 @@ export class InkView implements PluginValue {
 	/** Settings changed (visibility, mouse draws, tool…). */
 	refresh(): void {
 		const s = this.host.getSettings();
-		this.view.scrollDOM.classList.toggle("pl-mouse-draws", s.mouseDraws);
+		if (s.paperInput !== "ink") {
+			if (this.active) this.cancelActive();
+			this.hideHoverReticle();
+			this.setPenNear(false);
+		}
+		this.view.scrollDOM.classList.toggle("pl-mouse-draws", s.mouseDraws && s.paperInput === "ink");
 		this.svg.classList.toggle("pl-hidden", !s.inkVisible);
 		if (!s.inkVisible) this.hideHoverReticle();
 		// [Stage F] Select tool active: no text cursor / selection under the mouse (CSS).
@@ -860,7 +880,7 @@ export class InkView implements PluginValue {
 
 	private attach(path: string | null): void {
 		this.path = path;
-		this.pageSwipe = null;
+		this.clearPageSwipe();
 		this.pageGuides.resetForNote();
 		this.zoomCtrl.resetForNote();
 		const token = ++this.attachToken;
@@ -884,6 +904,7 @@ export class InkView implements PluginValue {
 	/** `anchorDoc`: the document the current positions refer to (defaults to the current one). */
 	private detach(anchorDoc?: Text): void {
 		this.attachToken++;
+		this.boxLayer.close();
 		this.tapToType.onDetach();
 		if (this.active) this.cancelActive();
 		// The document may already be another file's: a pending tap dot can't be anchored safely.
@@ -933,6 +954,15 @@ export class InkView implements PluginValue {
 		if (!this.store.isPositionOwner(path, this.listener)) return;
 		const ink = this.store.get(path);
 		if (!ink) return;
+		if (ink.textBoxes?.length && !replacesWholeDoc(u)) {
+			const source = lineSource(u.startState.doc);
+			ink.textBoxes = ink.textBoxes.map(box => {
+				const old = u.startState.doc.line(resolveAnchor(source, box.anchor) + 1);
+				const line = u.state.doc.lineAt(u.changes.mapPos(old.from, 1));
+				return { ...box, anchor: { line: line.number - 1, hash: hashLine(line.text) } };
+			});
+			this.store.touch(path);
+		}
 		const strokes = this.store.allStrokes(path);
 		if (strokes.length === 0) return;
 		if (replacesWholeDoc(u)) {
@@ -1117,6 +1147,7 @@ export class InkView implements PluginValue {
 			(st) => this.place(st)[1],
 			(st) => shapeOf(st).box,
 			guideStartY,
+			(ink?.textBoxes ?? []).reduce((bottom, box) => Math.max(bottom, this.boxTop(box) + boxHeight(box.value)), 0),
 		);
 	}
 
@@ -1222,6 +1253,12 @@ export class InkView implements PluginValue {
 		return `${prefix}translate(${x} ${top})`;
 	}
 
+	private boxTop(box: PaperTextBox): number {
+		const doc = this.view.state.doc;
+		const from = doc.line(resolveAnchor(lineSource(doc), box.anchor) + 1).from;
+		return unzoomedLineTop(this.view, from) + box.y;
+	}
+
 	private render(geo: Geometry): void {
 		if (this.destroyed) return;
 		this.applyGeometry(geo);
@@ -1231,6 +1268,8 @@ export class InkView implements PluginValue {
 		this.pendingLive = [];
 
 		const ink = this.path ? this.store.get(this.path) : undefined;
+		const boxes = ink?.textBoxes ?? [];
+		this.boxLayer.render(boxes, boxes.map(box => this.boxTop(box)), !!ink && settings.inkVisible && settings.paperInput === "text");
 		if (!ink || !settings.inkVisible) {
 			if (this.rendered.size) {
 				this.rendered.clear();
@@ -1327,6 +1366,7 @@ export class InkView implements PluginValue {
 
 	/** Events on the context menu, math bar, zoom badge, HUD pill, or ruler/guide controls are left to their own handlers. */
 	private isUiTarget(target: EventTarget | null, pointerType?: string): boolean {
+		if (isDomNode(target, docOf(this.view)) && this.boxLayer?.group.contains(target)) return true;
 		if (this.geometryGuides.isUiTarget(target, pointerType)) return true;
 		if (this.selMenu.isUiTarget(target)) return true;
 		if (this.formulaBar.isUiTarget(target)) return true;
@@ -1405,6 +1445,13 @@ export class InkView implements PluginValue {
 		return [x, y, Math.min(p, 1)];
 	}
 
+	private clearPageSwipe(): void {
+		if (!this.pageSwipe) return;
+		this.pageSwipe = null;
+		this.view.dom.removeAttribute("data-pl-page-swipe");
+		this.view.dom.style.removeProperty("--pl-page-progress");
+	}
+
 	private readonly onTouch = (e: TouchEvent): void => {
 		let stylus = false;
 		const direct: { x: number; y: number }[] = [];
@@ -1419,19 +1466,28 @@ export class InkView implements PluginValue {
 		// Never let stylus touch events trigger iPadOS Scribble over ruler/guide controls.
 		const uiHit = this.isUiTarget(e.target, stylus ? "pen" : "touch");
 		if (uiHit || stylus || this.active || this.geometryGuides.isManipulating() || e.touches.length > 1 || e.type === "touchcancel") {
-			this.pageSwipe = null;
+			this.clearPageSwipe();
 		} else if (e.type === "touchstart") {
 			const sd = this.view.scrollDOM;
 			const atBottom = sd.scrollTop + sd.clientHeight >= sd.scrollHeight - 4;
 			const settings = this.host.getSettings();
-			this.pageSwipe = atBottom && settings.inkVisible && settings.pageGuide !== "off" ? e.touches[0] : null;
+			this.clearPageSwipe();
+			this.pageSwipe = atBottom && this.path && this.store.isLoaded(this.path) && settings.inkVisible && settings.pageGuide !== "off" ? e.touches[0] : null;
+		} else if (e.type === "touchmove" && this.pageSwipe && e.touches[0]) {
+			const distance = pageSwipeDistance(this.pageSwipe, e.touches[0]);
+			const editor = this.view.dom;
+			if (distance < 4) editor.removeAttribute("data-pl-page-swipe");
+			else {
+				editor.setAttribute("data-pl-page-swipe", distance >= PAGE_SWIPE_DISTANCE ? "ready" : "pull");
+				editor.style.setProperty("--pl-page-progress", Math.min(100, 100 * distance / PAGE_SWIPE_DISTANCE) + "%");
+			}
 		} else if (e.type === "touchend") {
 			const start = this.pageSwipe;
-			this.pageSwipe = null;
+			this.clearPageSwipe();
 			const end = e.changedTouches[0];
-			if (start && end && start.identifier === end.identifier) {
-				const distance = start.clientY - end.clientY;
-				if (distance >= 64 && distance > Math.abs(start.clientX - end.clientX)) {
+			if (start && end) {
+				const distance = pageSwipeDistance(start, end);
+				if (distance >= PAGE_SWIPE_DISTANCE) {
 					this.addBlankPage();
 					const sd = this.view.scrollDOM;
 					const path = this.path;
@@ -1442,6 +1498,7 @@ export class InkView implements PluginValue {
 			}
 		}
 		if (uiHit && !(stylus && this.geometryGuides.isUiTarget(e.target, "pen"))) return;
+		if (stylus && this.host.getSettings().paperInput !== "ink") return;
 		if (stylus) {
 			this.multiTouch = null;
 			this.zoomCtrl.resetPinch();
@@ -1673,7 +1730,7 @@ export class InkView implements PluginValue {
 	}
 
 	private readonly onPointerDown = (e: PointerEvent): void => {
-		if (this.isUiTarget(e.target, e.pointerType)) return;
+		if (this.host.getSettings().paperInput !== "ink" || this.isUiTarget(e.target, e.pointerType)) return;
 		if (e.pointerType === "touch") {
 			this.setPenNear(false);
 			// Legitimate finger taps right after Pencil lift should immediately work for links & tap-to-type.
@@ -1832,7 +1889,6 @@ export class InkView implements PluginValue {
 			lastTilt: tilt,
 			pressureSmoother,
 			hasRealPressure,
-			predictedTip: [],
 			lastTextHlCheck: 0,
 			lastTextHlPos: null,
 			lastTextHlPath: null,
@@ -1887,6 +1943,7 @@ export class InkView implements PluginValue {
 	}
 
 	private readonly onPointerMove = (e: PointerEvent): void => {
+		if (this.host.getSettings().paperInput !== "ink") return;
 		this.tapToType.trackPointerMove(e);
 		const a = this.active;
 		if (!a && e.pointerType === "mouse") this.onDeskHover(e); // [Stage F] cursor feedback
@@ -1993,21 +2050,6 @@ export class InkView implements PluginValue {
 			}
 		}
 		if (a.kind === "draw") {
-			a.predictedTip = [];
-			if (!a.geometry && !a.snap && !a.straight && typeof e.getPredictedEvents === "function") {
-				try {
-					const pred = e.getPredictedEvents();
-					for (let i = 0; i < pred.length && a.predictedTip.length < 3; i++) {
-						const pv = pred[i];
-						if (!Number.isFinite(pv.clientX) || !Number.isFinite(pv.clientY)) continue;
-						if (pv.clientX === 0 && pv.clientY === 0 && (Math.abs(e.clientX) > 20 || Math.abs(e.clientY) > 20)) continue;
-						const [px, py] = this.toOverlayFast(pv.clientX, pv.clientY, pv.pressure, tf);
-						a.predictedTip.push([px, py, a.lastPressure]);
-					}
-				} catch {
-					/* ignore */
-				}
-			}
 			this.armHold(a);
 		}
 		if (a.kind === "erase") this.showEraserCursor(a, a.lastX, a.lastY);
@@ -2061,7 +2103,6 @@ export class InkView implements PluginValue {
 		}
 		if (a.kind === "draw") {
 			this.clearHold(a);
-			a.predictedTip = [];
 			this.hideSnapNodes();
 			const [x, y, rawP] = tf ? this.toOverlayFast(e.clientX, e.clientY, e.pressure, tf) : this.toOverlay(e, this.svg.getBoundingClientRect());
 			if (a.geometry) {
@@ -2252,7 +2293,7 @@ export class InkView implements PluginValue {
 
 	/**
 	 * Path of the in-progress stroke. Freehand centerlines extend a cached curve (only new filtered
-	 * points are appended; the raw pen position + optional predicted tip is drawn so ink never lags)
+	 * points are appended; the raw pen position is drawn so ink never lags)
 	 * and produce exactly what `strokeToPath` will draw for the committed stroke. Other styles redraw
 	 * from the filtered points + tip.
 	 */
@@ -2260,10 +2301,8 @@ export class InkView implements PluginValue {
 		if (a.geometry && !a.snap) return "";
 		if (a.snap || a.straight || a.finalized) return strokeToPath(this.drawShape(a), { last: true });
 		const sm = a.smoother;
-		const pred = a.predictedTip;
 		if (!a.curve) {
-			const live = sm.livePoints();
-			const pts = pred.length > 0 ? [...live, ...pred] : live;
+			const pts = sm.livePoints();
 			const tilts = a.hasTilt ? resampleTilts(a.tiltSamples, pts, a.style, a.tool) : undefined;
 			return strokeToPath(
 				{ ...this.drawShape(a, tilts), points: pts },
@@ -2279,8 +2318,7 @@ export class InkView implements PluginValue {
 			a.curve.push(p);
 			a.curveLast = p;
 		}
-		const tip = pred.length > 0 ? pred[pred.length - 1] : sm.tip;
-		return a.curve.path(tip);
+		return a.curve.path(sm.tip);
 	}
 
 	/** On lift: the final freehand points (filtered + lift point, lightly simplified). Idempotent. */

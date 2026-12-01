@@ -64,7 +64,7 @@
  * to `<sidecar>.bak`. If reading fails outright (I/O error), the entry is read-only: saves are
  * skipped (reported via onError) so the unreadable file is never clobbered.
  */
-import { InkFile, InkSpace, ParseReport, Stroke, isEmptyInk, mergeSpaces, mergeStrokes, parseInkFile, serializeInkFile } from "./model";
+import { InkFile, InkSpace, PaperTextBox, mergeById, ParseReport, Stroke, isEmptyInk, mergeSpaces, mergeStrokes, parseInkFile, serializeInkFile } from "./model";
 
 /** Minimal subset of Obsidian's `DataAdapter` (`app.vault.adapter`) used by the store. */
 export interface InkAdapter {
@@ -459,6 +459,20 @@ export class InkStore {
 		return true;
 	}
 
+	setTextBox(path: string, box: PaperTextBox): void {
+		const entry = this.entries.get(path);
+		if (!entry) return;
+		const boxes = entry.ink.textBoxes ?? [];
+		const index = boxes.findIndex(item => item.id === box.id);
+		if (index < 0 && !box.value) return;
+		const next = boxes.slice();
+		if (index < 0) next.push(box);
+		else if (box.value) next[index] = box;
+		else next.splice(index, 1);
+		entry.ink.textBoxes = next;
+		this.changed(path, entry, { type: "meta" });
+	}
+
 	setPageCount(path: string, count: number): void {
 		const e = this.entries.get(path);
 		if (!e || !Number.isSafeInteger(count) || count <= (e.ink.pageCount ?? 1)) return;
@@ -695,6 +709,16 @@ export class InkStore {
 				return;
 			}
 			const baseInk = e.readOnly ? null : parseInkFile(e.lastSaved);
+			const localBoxes = e.ink.textBoxes ?? [];
+			const baseBoxes = baseInk?.textBoxes ?? [];
+			const sameBox = (a: PaperTextBox, b: PaperTextBox) => a.value === b.value && a.x === b.x && a.y === b.y &&
+				a.anchor.line === b.anchor.line && a.anchor.hash === b.anchor.hash;
+			const baseById = new Map(baseBoxes.map(box => [box.id, box]));
+			const boxes = mergeById(baseBoxes, localBoxes, remote.textBoxes ?? [], (local, other) => {
+				const base = baseById.get(local.id);
+				return sameBox(local, other) || (!!base && sameBox(base, other));
+			});
+			e.ink.textBoxes = boxes;
 			const localPages = e.ink.pageCount ?? 1;
 			const remotePages = remote.pageCount ?? 1;
 			const pages = localPages === (baseInk?.pageCount ?? 1) ? remotePages : Math.max(localPages, remotePages);
@@ -721,7 +745,7 @@ export class InkStore {
 			this.pruneHistory(e);
 			// Unsaved local edits survive the merge and get written back on the normal debounce.
 			if (e.dirty) this.schedule(path, e);
-			changed = added.length > 0 || removed.length > 0 || !sameOrder(before, merged) || layoutChanged || pages !== localPages;
+			changed = added.length > 0 || removed.length > 0 || !sameOrder(before, merged) || layoutChanged || !sameOrder(localBoxes, boxes) || pages !== localPages;
 			if (changed) this.emit(path, { type: "sync", added, removed });
 		};
 		e.saving = e.saving.then(run, run).catch((err) => this.onError(err, `reload failed for ${path}`));

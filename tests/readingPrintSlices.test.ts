@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyInk, hashLine, type InkFile, type Stroke } from "../src/model";
+import { pageGuideMetrics } from "../src/pageGuides";
 import { DEFAULT_SYNCED, defaultLocal } from "../src/settings";
 
 vi.mock("obsidian", () => {
@@ -210,8 +211,11 @@ async function runPrintExport(opts: {
 	sections: { type: string; startLine: number; endLine: number }[];
 	blocks: { tag: string; innerTag: string; top: number; height: number }[];
 	strokes: Stroke[];
+	textBoxes?: InkFile["textBoxes"];
 	lightTheme?: boolean;
 	pageSize?: string;
+	pageCount?: number;
+	guidesOff?: boolean;
 }) {
 	vi.stubGlobal("window", { setTimeout, clearTimeout });
 	const doc = new FakeDocument(opts.lightTheme ?? true);
@@ -226,7 +230,7 @@ async function runPrintExport(opts: {
 	}
 
 	const file = Object.assign(new TFile(), { path: "TestNote.md", extension: "md" });
-	const ink: InkFile = { ...emptyInk(), strokes: opts.strokes };
+	const ink: InkFile = { ...emptyInk(), strokes: opts.strokes, textBoxes: opts.textBoxes, pageCount: opts.pageCount };
 	let postProcessor: ((el: HTMLElement, ctx: MarkdownPostProcessorContext) => Promise<void> | void) | null = null;
 
 	const host: ReadingHost = {
@@ -256,7 +260,7 @@ async function runPrintExport(opts: {
 			isLoaded: () => true,
 			observeAll: () => () => {},
 		} as unknown as ReadingHost["store"],
-		getSettings: () => ({ ...DEFAULT_SYNCED, ...defaultLocal(true) }),
+		getSettings: () => ({ ...DEFAULT_SYNCED, ...defaultLocal(true), pageGuide: opts.guidesOff ? "off" : "A4" }),
 		updateSettings: () => {},
 		printOptions: () => ({ include: true, style: "themed" }),
 	};
@@ -283,6 +287,17 @@ async function runPrintExport(opts: {
 }
 
 describe("PDF end-of-note slicing (Issue #5)", () => {
+	it("prints a text-only box on the second sheet", async () => {
+		const { hostDivs } = await runPrintExport({
+			noteText: "Rechnung", sections: [{ type: "paragraph", startLine: 0, endLine: 0 }],
+			blocks: [{ tag: "DIV", innerTag: "P", top: 0, height: 24 }],
+			strokes: [], pageCount: 2,
+			textBoxes: [{ id: "result", anchor: { line: 0, hash: hashLine("Rechnung") }, x: 80, y: 1200, value: "12 mA" }],
+		});
+		const slice = hostDivs[0].querySelector(".pl-reading-room-slice");
+		expect(slice?.querySelector(".pl-paper-text")?.getAttribute("data-box-id")).toBe("result");
+	});
+
 	it("accounts for the last section's vertical page offset when computing firstRoom and breaks onto page 2 when too little room remains", async () => {
 		// A4 printable height = floor((11.69*96 - 2*96/2.54) - 2) = 1044 px.
 		// Section 0 fills 900px, Section 1 is 40px tall at top=960 -> content ends at y=1000 on page 1 (only 44px left!).
@@ -299,6 +314,7 @@ describe("PDF end-of-note slicing (Issue #5)", () => {
 			},
 		];
 		const { hostDivs } = await runPrintExport({
+			guidesOff: true,
 			noteText,
 			sections: [
 				{ type: "paragraph", startLine: 0, endLine: 0 },
@@ -362,6 +378,35 @@ describe("PDF end-of-note slicing (Issue #5)", () => {
 			expect(s.style.left).toBe("0");
 			expect(s.style.top).toBe("0");
 		}
+	});
+
+	it("clips a stroke at the editor guide even when only a few pixels remain on page one", async () => {
+		const pageHeight = pageGuideMetrics("A4")!.height;
+		const { hostDivs } = await runPrintExport({
+			noteText: "Skizze",
+			sections: [{ type: "paragraph", startLine: 0, endLine: 0 }],
+			blocks: [{ tag: "DIV", innerTag: "P", top: pageHeight - 80, height: 40 }],
+			strokes: [{
+				id: "crossing", tool: "pen", color: "ink", size: 2,
+				anchor: { line: 0, hash: hashLine("Skizze") },
+				points: [[20, 70, 0.5], [20, 100, 0.5]],
+			}],
+		});
+		const main = hostDivs[0].children.find(c => c.tagName === "SVG")!;
+		expect(main.getAttribute("height")).toBe("80");
+		expect(main.style.overflow).toBe("hidden");
+		const slices = hostDivs[0].querySelectorAll(".pl-reading-room-slice");
+		expect(slices).toHaveLength(1);
+		expect(slices[0].querySelector("PATH")?.getAttribute("transform")).toBe("translate(0 -80)");
+	});
+
+	it("includes explicitly added blank sheets after the last text block", async () => {
+		const { hostDivs } = await runPrintExport({
+			noteText: "Skizze", pageCount: 3, strokes: [],
+			sections: [{ type: "paragraph", startLine: 0, endLine: 0 }],
+			blocks: [{ tag: "DIV", innerTag: "P", top: 0, height: 24 }],
+		});
+		expect(hostDivs[0].querySelectorAll(".pl-reading-room-slice")).toHaveLength(2);
 	});
 
 	it("does not unconditionally apply mix-blend-mode: multiply to .pl-reading-slice-svg in styles.css", () => {

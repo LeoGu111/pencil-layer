@@ -313,6 +313,23 @@ describe("free drawing without Ink spaces", () => {
 		expect(toggleEraser).not.toHaveBeenCalled();
 	});
 
+	it("draws a fast turn up to the measured tip even with a long predicted tail", () => {
+		const { pointer, elements, addStroke } = makeEditor({ tool: "pen", penFeel: "ball", doubleTapEraser: false });
+		let frame: FrameRequestCallback | undefined;
+		window.requestAnimationFrame = (cb) => { frame = cb; return 1; };
+		pointer("pointerdown", 1, 10, 40);
+		const path = elements[elements.length - 1];
+		pointer("pointermove", 1, 80, 40, {
+			getPredictedEvents: () => [{ clientX: 120, clientY: 40 } as PointerEvent],
+		});
+		frame!(16);
+		expect(path.attrs.d).toMatch(/L80 40$/);
+		pointer("pointermove", 1, 80, 70);
+		pointer("pointerup", 1, 80, 70);
+		expect(addStroke).toHaveBeenCalledOnce();
+		expect(addStroke.mock.calls[0][1].points.at(-1)?.slice(0, 2)).toEqual([80, 70]);
+	});
+
 	it("keeps ruler/shape live stroke visibly stroked even when Apple Pencil is tilted", () => {
 		let rafCb: FrameRequestCallback | null = null;
 		const { pointer, elements, addStroke } = makeEditor({ tool: "pen", penShape: "line", doubleTapEraser: false, tiltShading: true });

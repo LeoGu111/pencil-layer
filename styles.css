@@ -2565,3 +2565,49 @@ body.theme-light {
 		transition: none !important;
 	}
 }
+@media screen {
+	.cm-editor[data-pl-page-swipe]::after {
+		content: "↑  Weiterziehen für neue Seite";
+		position: absolute;
+		z-index: 20;
+		bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
+		left: 50%;
+		transform: translateX(-50%);
+		pointer-events: none;
+		white-space: nowrap;
+		padding: 0.55rem 1rem;
+		border-radius: 1rem;
+		border: 1px solid var(--background-modifier-border);
+		background: linear-gradient(var(--interactive-accent), var(--interactive-accent))
+			left bottom / var(--pl-page-progress, 0%) 3px no-repeat var(--background-primary);
+		color: var(--text-normal);
+		font-size: var(--font-ui-small);
+		box-shadow: 0 2px 8px rgb(0 0 0 / 18%);
+	}
+
+	.cm-editor[data-pl-page-swipe="ready"]::after {
+		content: "+  Loslassen für neue Seite";
+		background: var(--interactive-accent);
+		color: var(--text-on-accent);
+	}
+}
+
+@media screen and (prefers-reduced-motion: no-preference) {
+	.cm-editor[data-pl-page-swipe="ready"]::after {
+		animation: pl-page-ready 180ms ease-out;
+	}
+
+	@keyframes pl-page-ready {
+		50% { transform: translateX(-50%) scale(1.06); }
+	}
+}
+
+.pl-box-layer { pointer-events: none; }
+.pl-box-layer.is-editable .pl-box-surface,
+.pl-box-layer.is-editable .pl-paper-text rect { pointer-events: all; cursor: text; }
+.pl-paper-text text { white-space: pre; font: 15px monospace; fill: var(--text-normal, #222); }
+.pl-box-layer.is-editable .pl-paper-text rect { stroke: var(--background-modifier-border); }
+.pl-box-editor { pointer-events: all; display: block; }
+.pl-box-editor textarea { display: block; width: 100%; height: calc(100% - 24px); box-sizing: border-box; padding: 3px 4px; margin: 0; border: 1px solid var(--interactive-accent); font: 15px/22px monospace; resize: none; }
+.pl-box-editor button { display: block; height: 24px; cursor: move; touch-action: none; }
+@media print { .pl-paper-text text { fill: #222; } }

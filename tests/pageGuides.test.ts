@@ -169,7 +169,14 @@ function setupEditorGuides(opts: { inlineTitleVisible: boolean; scrollerTopPaddi
 	});
 
 	const state = EditorState.create({ doc: "# Heading\n\nBody" });
+	const editor = new MockElement();
+	editor.appendChild(scrollDOM);
+	Object.assign(editor.style, {
+		setProperty: (name: string, value: string) => { editor.style[name] = value; },
+		removeProperty: (name: string) => { delete editor.style[name]; },
+	});
 	const view = {
+		dom: editor,
 		scrollDOM,
 		contentDOM,
 		contentHeight,
@@ -217,7 +224,7 @@ function setupEditorGuides(opts: { inlineTitleVisible: boolean; scrollerTopPaddi
 	flushMeasure();
 	const svg = sizerEl.querySelector(".ink-pages-overlay")!;
 	const guides = svg.querySelector(".pl-guides")!;
-	return { ink, scrollDOM, note, svg, guides, sizerTop, docTop, flushMeasure };
+	return { ink, editor, scrollDOM, note, svg, guides, sizerTop, docTop, flushMeasure };
 }
 
 afterEach(() => {
@@ -226,7 +233,7 @@ afterEach(() => {
 
 describe("pageGuides", () => {
 	it("appends one sheet after a single finger swipes past the bottom of Test.md", () => {
-		const { scrollDOM, note } = setupEditorGuides({ inlineTitleVisible: false });
+		const { editor, scrollDOM, note } = setupEditorGuides({ inlineTitleVisible: false });
 		Object.assign(scrollDOM, { scrollHeight: 3200, scrollTop: 2400 });
 		const touch = (type: string, y: number) => {
 			const finger = { clientX: 120, clientY: y, identifier: 1 };
@@ -235,7 +242,15 @@ describe("pageGuides", () => {
 			}));
 		};
 		touch("touchstart", 400);
+		touch("touchmove", 368);
+		expect(editor.attributes.get("data-pl-page-swipe")).toBe("pull");
+		expect(editor.style["--pl-page-progress"]).toBe("50%");
+		touch("touchmove", 336);
+		expect(editor.attributes.get("data-pl-page-swipe")).toBe("ready");
+		touch("touchmove", 390);
+		expect(editor.attributes.get("data-pl-page-swipe")).toBe("pull");
 		touch("touchend", 390);
+		expect(editor.attributes.has("data-pl-page-swipe")).toBe(false);
 		expect(note.pageCount).toBeUndefined();
 		touch("touchstart", 400);
 		touch("touchend", 300);

@@ -24,6 +24,7 @@ import { App, MarkdownPostProcessorContext, MarkdownRenderChild, MarkdownView, P
 import { dashArray, isCenterline, strokeToPath, bbox } from "./geometry";
 import { InkFile, Stroke, emptyInk, isEmptyInk, penStyleOf, resolveAnchor } from "./model";
 import type { PencilSettings } from "./settings";
+import { boxHeight, renderBox } from "./paperText";
 import { InkTarget, PAPER_INK, inkColor } from "./inkColor"; // [Stage L]
 import { GRAPHITE_FILTER_ID, meanPressure, strokePaintSpec } from "./inkStyle";
 import { PaperTemplate, paperPatternSpec } from "./paperTemplate";
@@ -112,6 +113,7 @@ interface Layout {
 	yScale?: number;
 	/** Printable sheet height in px during PDF export (for clean multi-page slicing). */
 	pageHeight?: number;
+	fixedPageBreaks?: boolean;
 	/** Viewport Y of the print root's top edge (page 1 start) for page-offset slicing. */
 	printTop?: number;
 	/** Optional per-render deduplication set so a stroke is never painted twice across sections. */
@@ -396,6 +398,10 @@ function svgEl<K extends keyof SVGElementTagNameMap>(doc: Document, tag: K): SVG
 	return doc.createElementNS<K>(SVG_NS, tag);
 }
 
+function setSvgClip(svg: SVGSVGElement, clip: boolean): void {
+	svg.style.overflow = clip ? "hidden" : "visible";
+}
+
 /** Create a positioned ink SVG with inline styles (for Reading view and the hidden desktop print window). */
 function createReadingSvg(doc: Document, cls: string, width: number, height: number, multiply: boolean, clip = false): SVGSVGElement {
 	const svg = svgEl(doc, "svg");
@@ -405,7 +411,7 @@ function createReadingSvg(doc: Document, cls: string, width: number, height: num
 	st.position = "absolute";
 	st.left = "0";
 	st.top = "0";
-	st.overflow = clip ? "hidden" : "visible";
+	setSvgClip(svg, clip);
 	st.pointerEvents = "none";
 	st.zIndex = "5";
 	if (multiply) st.mixBlendMode = "multiply";
@@ -615,7 +621,15 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 		lay.paperTemplate && lay.paperTemplate !== "none" && (!lay.print || lay.includePaperInPdf)
 			? lay.paperTemplate
 			: undefined;
-	if (own.length === 0 && texts.length === 0 && !activePaper) {
+	const boxes = (ink.textBoxes ?? []).flatMap(box => {
+		const line = resolveAnchor(lines, box.anchor);
+		if (line < range.from || line > range.to || lay.drawnIds?.has(box.id)) return [];
+		lay.drawnIds?.add(box.id);
+		return [{ box, line }];
+	});
+	const atEnd = range.to >= lines.length - 1;
+	const requestedPages = lay.fixedPageBreaks && atEnd ? ink.pageCount ?? 1 : 1;
+	if (boxes.length === 0 && own.length === 0 && texts.length === 0 && !activePaper && requestedPages <= 1) {
 		clearSection(el);
 		return 0;
 	}
@@ -687,8 +701,20 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 		inkBottom = Math.max(inkBottom, band.to);
 	}
 
-	const atEnd = range.to >= lines.length - 1;
-	const roomPx = reserveSpace(inkBottom, height, range.to - lineEnd, lh, { atEnd, pad: atEnd ? 2 : 4 });
+	const placedBoxes = boxes.map(({ box, line }) => {
+		const y = yOf(line) + box.y;
+		const bottom = y + boxHeight(box.value);
+		gPen.appendChild(renderBox(doc, box, y));
+		inkBottom = Math.max(inkBottom, bottom);
+		drawn++;
+		return { box, y, bottom };
+	});
+	const sectionTop = lay.printTop !== undefined ? Math.max(0, (top - lay.printTop) / sy) : 0;
+	const requestedRoom = requestedPages > 1 && lay.pageHeight ? requestedPages * lay.pageHeight - sectionTop - height : 0;
+	// In guided print, cosmetic padding past a cut would create a trailing blank sheet.
+	const pad = atEnd && lay.fixedPageBreaks ? 0 : atEnd ? 2 : 4;
+	const inkRoom = reserveSpace(inkBottom, height, range.to - lineEnd, lh, { atEnd, pad });
+	const roomPx = Math.max(requestedRoom, inkRoom);
 	const paperH = Math.max(svgH, Math.ceil(height + Math.max(0, roomPx)));
 	appendReadingDefs(doc, svg, {
 		graphite: needsGraphite,
@@ -706,15 +732,20 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 	// Room for ink drawn in the blank lines below the block (they collapse in Reading view).
 	// The note's last section also makes room for ink drawn below the end of the note (Stage I).
 	if (lay.print && atEnd && lay.pageHeight && roomPx > 0) {
-		const sectionTop = lay.printTop !== undefined ? Math.max(0, (top - lay.printTop) / sy) : 0;
-		const firstRoom = new Pager(lay.pageHeight).room(sectionTop + height);
+		const sectionEnd = sectionTop + height;
+		const room = new Pager(lay.pageHeight).room(sectionEnd);
+		const firstRoom = lay.fixedPageBreaks && sectionEnd > 0 && room === lay.pageHeight ? 0 : room;
 		if (roomPx > firstRoom) {
-			const extents = padExtents(placed.map((p) => ({ from: p.from - height, to: p.to - height })));
-			const plan = planSlices(roomPx, extents, { pageHeight: lay.pageHeight, firstRoom });
+			const extents = lay.fixedPageBreaks ? [] : padExtents(placed.map((p) => ({ from: p.from - height, to: p.to - height })));
+			const plan = planSlices(roomPx, extents, {
+				pageHeight: lay.pageHeight, firstRoom,
+				minFirst: lay.fixedPageBreaks ? 0 : undefined,
+			});
 			if (plan.slices.length > 1 || plan.breakFirst) {
 				const w = Math.max(1, Math.round(elRect.width / sx));
 				// Clip main SVG strictly at end of page 1 content (or slice 0) so continuation slices draw pages 2+ cleanly.
 				svg.classList.add("pl-reading-slice-svg");
+				setSvgClip(svg, true);
 				if (plan.breakFirst) {
 					svg.setAttribute("height", String(Math.max(1, Math.ceil(height))));
 					setGap(el, 0, true, height, sy);
@@ -734,6 +765,10 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 					sgHl.setAttribute("class", "pl-hl");
 					const sgPen = svgEl(doc, "g");
 					sgPen.setAttribute("class", "pl-pen");
+					for (const { box, y, bottom } of placedBoxes) {
+						if (inSlice({ from: y - height, to: bottom - height }, slice))
+							sgPen.appendChild(renderBox(doc, box, y - height - slice.from));
+					}
 					let sliceGraphite = false;
 					for (const item of placed) {
 						const localBand = { from: item.from - height, to: item.to - height };
@@ -988,7 +1023,7 @@ export class ReadingInk {
 		const range = ownedRange(lines, info.lineStart, info.lineEnd, nextStart !== undefined ? { nextStart } : {});
 		try {
 			const effectiveInk = ink ?? emptyInk();
-			const shown = settings.inkVisible ? effectiveInk : { ...effectiveInk, strokes: [] };
+			const shown = settings.inkVisible ? effectiveInk : { ...effectiveInk, strokes: [], textBoxes: [] };
 			drawSection(
 				el,
 				{ lines, lineStart: info.lineStart, lineEnd: info.lineEnd, range, print: false, drawnIds, paperTemplate, includePaperInPdf },
@@ -1128,11 +1163,12 @@ export class ReadingInk {
 		const printPaper = paperTemplate !== "none" && includePaperInPdf;
 		if (isEmptyInk(ink) && !printPaper) return;
 		const drawnIds = new Set<string>();
+		const fixedPageBreaks = this.host.getSettings().pageGuide !== "off";
 		if (hosts.length === 0) {
 			// No metadata: the whole note as one block (proportional placement).
 			drawSection(
 				container,
-				{ lines, lineStart: 0, lineEnd: lines.length - 1, range: { from: 0, to: lines.length - 1 }, print: true, yScale, pageHeight, printTop, drawnIds, paperTemplate, includePaperInPdf },
+				{ lines, lineStart: 0, lineEnd: lines.length - 1, range: { from: 0, to: lines.length - 1 }, print: true, yScale, pageHeight, printTop, fixedPageBreaks, drawnIds, paperTemplate, includePaperInPdf },
 				ink,
 			);
 			return;
@@ -1142,7 +1178,7 @@ export class ReadingInk {
 			const range = ownedRange(lines, h.lineStart, h.lineEnd, { nextStart, isFirst: i === 0 });
 			drawSection(
 				h.el,
-				{ lines, lineStart: h.lineStart, lineEnd: h.lineEnd, range, print: true, yScale, pageHeight, printTop, drawnIds, paperTemplate, includePaperInPdf },
+				{ lines, lineStart: h.lineStart, lineEnd: h.lineEnd, range, print: true, yScale, pageHeight, printTop, fixedPageBreaks, drawnIds, paperTemplate, includePaperInPdf },
 				ink,
 			);
 		});

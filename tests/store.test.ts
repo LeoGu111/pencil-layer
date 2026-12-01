@@ -93,6 +93,17 @@ describe("InkStore", () => {
 		store = new InkStore(fs, { timers, onError: (e) => errors.push(e) });
 	});
 
+	it("persists a text-only note and removes its sidecar when the last field is cleared", async () => {
+		await store.load(NOTE);
+		const box = { id: "box1", x: 20, y: 80, anchor: { line: 0, hash: hashLine("Rechnung") }, value: "12 mA" };
+		store.setTextBox(NOTE, box);
+		await store.flush(NOTE);
+		expect(parseInkFile(await fs.read(SIDE)).textBoxes).toEqual([box]);
+		store.setTextBox(NOTE, { ...box, value: "" });
+		await store.flush(NOTE);
+		expect(await fs.exists(SIDE)).toBe(false);
+	});
+
 	const onDisk = (p = SIDE): InkFile | undefined => {
 		const t = fs.files.get(p);
 		return t === undefined ? undefined : parseInkFile(t);

@@ -97,6 +97,7 @@ export class PageGuidesController {
 		placeY: (s: Stroke) => number,
 		boxOf: (s: Stroke) => BBox,
 		guideStartY = 0,
+		textBottom = 0,
 	): void {
 		const cd = this.view.contentDOM;
 		if (!cd || !cd.style) return;
@@ -108,7 +109,7 @@ export class PageGuidesController {
 			return;
 		}
 		const sd = this.view.scrollDOM;
-		let lowestInkY = 0;
+		let lowestInkY = textBottom;
 		if (ink && ink.strokes.length > 0) {
 			for (const st of ink.strokes) {
 				if (st.text) continue;

@@ -25,3 +25,7 @@ Füge unter diesem Abschnitt einen Zeichenbereich für ein einfaches Schaltbild 
 Vergleiche die gleiche Notiz im Editor, im Lesemodus und in der auf dem iPad erzeugten PDF. Prüfe Reihenfolge, Zuordnung zum Text und sichtbare Teilstücke am Seitenwechsel. Öffne die Notiz anschließend erneut und kontrolliere, ob die gespeicherten Striche wieder erscheinen.
 
 Halte beim Test Obsidian- und iPadOS-Version, Seiteneinstellungen und die betroffene PDF-Seite fest.
+
+## Textfelder auf Paper
+
+Schalte die Handschrift mit dem Stiftschalter aus. Tippe auf T und dann neben die Rechnung. Gib „12,5 mA“ ein. Tippe das Feld erneut an, ändere den Wert und verschiebe es am Griff unter dem Text. Setze auf dem zweiten Blatt ein weiteres Feld. Schalte den Stift wieder ein, zeichne neben dem Feld und scrolle direkt danach mit einem Finger. Öffne die Notiz erneut und vergleiche die Positionen im Editor, im Lesemodus und in der exportierten PDF.

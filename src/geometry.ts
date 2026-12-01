@@ -102,7 +102,7 @@ function constantPressure(points: readonly Point[]): boolean {
 
 /**
  * Subdivide long segments caused by very fast stylus movement so `perfect-freehand` always gets
- * dense samples and never pinches, twists, or breaks into disconnected segments. Uses Catmull-Rom
+ * dense samples and never pinches, twists, or breaks into disconnected segments. Uses cubic Hermite
  * interpolation along the stroke with linear pressure/tilt blending.
  */
 export function densifyPoints(
@@ -139,30 +139,24 @@ export function densifyPoints(
 			const p3 = points[Math.min(n - 1, i + 1)];
 			const t1 = tilts?.[i - 1] ?? 0;
 			const t2 = tilts?.[i] ?? 0;
+			// Average adjacent unit directions before scaling to this chord. A long
+			// neighboring segment must not pull a short one back over itself.
+			const dx = p2[0] - p1[0];
+			const dy = p2[1] - p1[1];
+			const prevLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+			const nextLen = Math.hypot(p3[0] - p2[0], p3[1] - p2[1]);
+			const startX = prevLen ? (dx + dist * ((p1[0] - p0[0]) / prevLen)) / 2 : dx;
+			const startY = prevLen ? (dy + dist * ((p1[1] - p0[1]) / prevLen)) / 2 : dy;
+			const endX = nextLen ? (dx + dist * ((p3[0] - p2[0]) / nextLen)) / 2 : dx;
+			const endY = nextLen ? (dy + dist * ((p3[1] - p2[1]) / nextLen)) / 2 : dy;
 			for (let k = 1; k < steps; k++) {
 				const t = k / steps;
-				const t2s = t * t;
-				const t3s = t2s * t;
-				// Centripetal-safe Catmull-Rom clamped near chord to prevent overshoot on huge jumps.
-				const crX =
-					0.5 *
-					(2 * p1[0] +
-						(-p0[0] + p2[0]) * t +
-						(2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2s +
-						(-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3s);
-				const crY =
-					0.5 *
-					(2 * p1[1] +
-						(-p0[1] + p2[1]) * t +
-						(2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2s +
-						(-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3s);
-				const linX = p1[0] + (p2[0] - p1[0]) * t;
-				const linY = p1[1] + (p2[1] - p1[1]) * t;
-				const dev = Math.hypot(crX - linX, crY - linY);
-				const maxDev = dist * 0.25;
-				const blend = dev > maxDev && dev > 0 ? maxDev / dev : 1;
-				const x = linX + (crX - linX) * blend;
-				const y = linY + (crY - linY) * blend;
+				const u = 1 - t;
+				const chord = t * t * (3 - 2 * t);
+				const start = t * u * u;
+				const end = -t * t * u;
+				const x = p1[0] + chord * dx + start * startX + end * endX;
+				const y = p1[1] + chord * dy + start * startY + end * endY;
 				const p = p1[2] + (p2[2] - p1[2]) * t;
 				outPts.push([x, y, p]);
 				if (outTilts) outTilts.push(t1 + (t2 - t1) * t);

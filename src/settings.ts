@@ -115,6 +115,7 @@ export interface ToolbarPos {
 
 export interface LocalSettings {
 	toolbarVisible: boolean;
+	paperInput: "ink" | "text" | "off";
 	mouseDraws: boolean;
 	/** Stage D: draw ink in Obsidian's PDF export (per device, default on). */
 	includeInkInPdf: boolean;
@@ -183,6 +184,7 @@ export type PencilSettings = SyncedSettings & LocalSettings;
 
 export const LOCAL_KEYS: readonly (keyof LocalSettings)[] = [
 	"toolbarVisible",
+	"paperInput",
 	"mouseDraws",
 	"includeInkInPdf",
 	"toolbarPos",
@@ -372,6 +374,7 @@ export const LOCAL_VERSION = 2;
 export function defaultLocal(_isMobile: boolean): LocalSettings {
 	return {
 		toolbarVisible: true,
+		paperInput: "ink",
 		mouseDraws: false,
 		includeInkInPdf: true,
 		toolbarPos: null,
@@ -585,6 +588,7 @@ export function sanitizeLocal(raw: unknown, isMobile: boolean): LocalSettings {
 		toolbarVisible:
 			typeof r.toolbarVisible === "boolean" && !(preStageF && !isMobile && !r.toolbarVisible) ? r.toolbarVisible : d.toolbarVisible,
 		// Mouse drawing is a desktop-only option.
+		paperInput: r.paperInput === "text" || r.paperInput === "off" ? r.paperInput : "ink",
 		mouseDraws: !isMobile && typeof r.mouseDraws === "boolean" ? r.mouseDraws : false,
 		includeInkInPdf: bool(r.includeInkInPdf, d.includeInkInPdf),
 		toolbarPos: sanitizeToolbarPos(r.toolbarPos),

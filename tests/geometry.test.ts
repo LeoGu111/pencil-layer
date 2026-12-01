@@ -249,6 +249,12 @@ describe("hitTestStroke", () => {
 		}
 	});
 
+	it("never reverses a straight stroke when fast samples are unevenly spaced", () => {
+		const points: Point[] = [0, 120, 132, 252].map(x => [x, 20, 0.5]);
+		const dense = densifyPoints(points, 4).points;
+		for (let i = 1; i < dense.length; i++) expect(dense[i][0]).toBeGreaterThan(dense[i - 1][0]);
+	});
+
 	it("densifies sparse fast-drag strokes so perfect-freehand outlines never pinch or break", () => {
 		const sparse: Point[] = [
 			[0, 0, 0.2],
