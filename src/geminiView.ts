@@ -1,7 +1,7 @@
 /**
- * Embedded Google Gemini (Google AI Pro Konto-Login) sidebar view for Obsidian Desktop (Electron).
- * On iPadOS, Apple's WKWebView + Google's X-Frame-Options disallow embedded Google sign-in iframes,
- * so the view provides a 1-tap button to open Gemini in Split View / Safari alongside Obsidian.
+ * Embedded Google Gemini (Google AI Pro account login) sidebar view for Obsidian Desktop.
+ * On iPadOS, Google requires signing in through Safari or the Gemini app rather than an embedded
+ * pane, so the view provides a 1-tap button to open Gemini in Split View / Safari alongside Obsidian.
  */
 import { ItemView, Platform, WorkspaceLeaf } from "obsidian";
 import { GEMINI_VIEW_TYPE, GEMINI_WEB_URL } from "./aiAssistant";
@@ -51,10 +51,10 @@ export class GeminiWebView extends ItemView {
 		} else {
 			const box = container.createDiv({ cls: "pl-gemini-mobile-info" });
 			box.createEl("p", {
-				text: "On iPad, Google blocks direct account sign-in inside embedded app WebViews (X-Frame-Options / iPadOS WKWebView).",
+				text: "On iPad, Google requires signing in through Safari or the Gemini app rather than an embedded pane.",
 			});
 			box.createEl("p", {
-				text: "Tip for your Google AI Pro subscription without an API key: open Gemini in Safari or the Gemini app in iPad Split View / Slide Over next to Obsidian. Using ✨ or Lasso → “Ask AI”, Ink Pages copies your handwriting (as an image) or question + note in one tap for instant pasting.",
+				text: "Tip for your Google AI Pro subscription without an API key: open Gemini in Safari or the Gemini app in iPad Split View / Slide Over next to Obsidian. Using Ask AI, Ink Pages copies your handwriting image or question in one tap for instant pasting.",
 			});
 			const openBtn = box.createEl("button", { cls: "mod-cta", text: "Open Gemini (Google AI Pro) ↗" });
 			openBtn.addEventListener("click", () => window.open(GEMINI_WEB_URL, "_blank", "noopener"));

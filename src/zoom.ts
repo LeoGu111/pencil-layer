@@ -94,6 +94,14 @@ export function formatZoomPercent(zoom: number): string {
 	return `${Math.round(clampZoom(zoom) * 100)}%`;
 }
 
+/** Compute the zoom level that fits `sheetWidth` comfortably inside `viewportWidth` with `marginPx` padding. */
+export function fitPageZoom(viewportWidth: number, sheetWidth: number, marginPx = 32): number {
+	if (!Number.isFinite(viewportWidth) || !Number.isFinite(sheetWidth) || viewportWidth <= 0 || sheetWidth <= 0) {
+		return 1;
+	}
+	return clampZoom((viewportWidth - Math.max(0, marginPx)) / sheetWidth);
+}
+
 export interface ZoomSizerMarginOptions {
 	containerWidth: number;
 	paddingLeft: number;

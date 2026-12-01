@@ -71,6 +71,7 @@ import { blockStylusTouch, onTap } from "./tap";
 import type { ExportChoice } from "./exportOnce";
 import { otherStyle, styleExportLabel } from "./docStyle";
 import { PAGE_GUIDE_LABELS, PageGuideFormat } from "./pageGuides";
+import { PAPER_TEMPLATES, PAPER_TEMPLATE_LABELS, PaperTemplate } from "./paperTemplate";
 import { formatZoomPercent } from "./zoom";
 
 export interface ToolbarHost {
@@ -96,14 +97,15 @@ export interface ToolbarHost {
 	zoomIn(view: MarkdownView): void;
 	zoomOut(view: MarkdownView): void;
 	resetZoom(view: MarkdownView): void;
+	fitPage?(view: MarkdownView): void;
 	/** Open the in-app Gemini AI assistant for this note. */
 	openAssistantForView(view: MarkdownView): void;
 }
 
 const PRESETS: { key: PenPreset; label: string }[] = [
-	{ key: "thin", label: "Thin pen (0.3 mm)" },
-	{ key: "dashed", label: "Dashed pen (0.3 mm)" },
-	{ key: "thick", label: "Thick pen (0.5 mm)" },
+	{ key: "thin", label: "Thin pen" },
+	{ key: "dashed", label: "Dashed pen" },
+	{ key: "thick", label: "Thick pen" },
 ];
 const HL_WIDTHS: { key: HighlighterWidth; label: string }[] = [
 	{ key: "normal", label: "Highlighter, normal width" },
@@ -193,6 +195,7 @@ export class InkToolbar {
 	private drag: DragState | null = null;
 	private longPressTimer = 0;
 	private layoutRaf = 0;
+	private slidingWidth = false;
 	/** Collapsed state / orientation last rendered (re-layout synchronously when they change). */
 	private shownCollapsed: boolean | null = null;
 	private shownOrientation: Orientation | null = null;
@@ -263,7 +266,7 @@ export class InkToolbar {
 		this.rulerBtn.addClasses(["pl-tool", "pl-full-only"]);
 		this.rulerBtn.setAttribute("aria-haspopup", "menu");
 		this.rulerBtn.setAttribute("aria-expanded", "false");
-		this.geometryBtn = this.button(tools, "shapes", "Shapes & page boundaries", () => this.togglePopover("geometry", this.geometryBtn));
+		this.geometryBtn = this.button(tools, "shapes", "Shapes", () => this.togglePopover("geometry", this.geometryBtn));
 		this.geometryBtn.addClasses(["pl-tool", "pl-full-only"]);
 		this.geometryBtn.setAttribute("aria-haspopup", "menu");
 		this.geometryBtn.setAttribute("aria-expanded", "false");
@@ -275,7 +278,7 @@ export class InkToolbar {
 			});
 		});
 		this.mathBtn.addClasses(["pl-tool", "pl-full-only"]);
-		this.mathBtn.createSpan({ cls: "pl-fx-badge", text: "fx" });
+		this.mathBtn.appendChild(createFxSvgIcon(this.mathBtn.ownerDocument, 20));
 		this.aiBtn = this.button(tools, "sparkles", "Gemini AI assistant (ask questions)", () => {
 			this.closePopover();
 			this.host.openAssistantForView(this.view);
@@ -292,6 +295,8 @@ export class InkToolbar {
 		});
 		this.selectBtn.addClasses(["pl-tool", "pl-slim-only"]);
 		this.selectBtn.dataset.tool = "select";
+		this.selectBtn.setAttribute("aria-haspopup", "menu");
+		this.selectBtn.setAttribute("aria-expanded", "false");
 
 		this.barEl.createDiv({ cls: "pl-sep pl-exp pl-full-only" });
 		this.optionsEl = this.barEl.createDiv({ cls: "pl-options pl-exp pl-full-only" });
@@ -309,6 +314,8 @@ export class InkToolbar {
 		});
 		this.mouseBtn.addClasses(["pl-exp", "pl-full-only"]);
 		this.moreBtn = this.button(end, "more-horizontal", "More", () => this.togglePopover("more", this.moreBtn));
+		this.moreBtn.setAttribute("aria-haspopup", "menu");
+		this.moreBtn.setAttribute("aria-expanded", "false");
 		for (const b of this.toolBtns.values()) b.addClass("pl-full-only");
 
 		if (typeof ResizeObserver !== "undefined") {
@@ -375,7 +382,9 @@ export class InkToolbar {
 		this.applyOrientation(this.drag?.edge ?? s.toolbarEdge);
 		this.renderOptions(s);
 		this.refreshHistory();
-		if (this.popover && this.popoverKind) this.renderPopover(this.popover, this.popoverKind);
+		if (this.popover && this.popoverKind && !(this.slidingWidth && this.popoverKind === "pen")) {
+			this.renderPopover(this.popover, this.popoverKind);
+		}
 		if (this.shownCollapsed !== s.toolbarCollapsed) {
 			this.shownCollapsed = s.toolbarCollapsed;
 			this.layout();
@@ -677,6 +686,15 @@ export class InkToolbar {
 		for (const [k, { btn, sample }] of this.variantBtns) {
 			btn.toggleClass("is-active", k === variant);
 			sample.style.stroke = color;
+			if (pen) {
+				const w = s.penWidths[k as PenPreset];
+				const base = PRESETS.find((p) => p.key === k)?.label ?? "Pen";
+				const tip = `${base} (${w} px)`;
+				if (btn.getAttribute("aria-label") !== tip) {
+					btn.setAttribute("aria-label", tip);
+					setTooltip(btn, tip, { placement: "top" });
+				}
+			}
 		}
 		const current = pen ? s.penColor : s.highlighterColor;
 		for (const [v, b] of this.colorBtns) b.toggleClass("is-active", v === current);
@@ -834,7 +852,7 @@ export class InkToolbar {
 		this.renderPopover(el, kind);
 		this.placePopoverEl(el);
 		anchor.addClass("is-open");
-		if (kind === "geometry" || kind === "ruler") anchor.setAttribute("aria-expanded", "true");
+		anchor.setAttribute("aria-expanded", "true");
 		this.el.ownerDocument.addEventListener("pointerdown", this.onOutside, true);
 	}
 
@@ -877,9 +895,9 @@ export class InkToolbar {
 	private closePopover(): void {
 		if (!this.popover) return;
 		this.returnOptions();
-		this.popoverAnchor()?.removeClass("is-open");
-		if (this.popoverKind === "geometry") this.geometryBtn.setAttribute("aria-expanded", "false");
-		if (this.popoverKind === "ruler") this.rulerBtn.setAttribute("aria-expanded", "false");
+		const anchor = this.popoverAnchor();
+		anchor?.removeClass("is-open");
+		anchor?.setAttribute("aria-expanded", "false");
 		this.popover.remove();
 		this.popover = null;
 		this.popoverKind = null;
@@ -933,13 +951,14 @@ export class InkToolbar {
 				break;
 			case "more":
 				this.menuItem(el, "sparkles", "Ask Gemini AI assistant", false, () => this.host.openAssistantForView(this.view));
-				this.menuItem(el, "file-plus-2", "Add blank page space (+ space)", false, () => this.host.addBlankPage(this.view));
+				this.menuItem(el, "file-plus-2", "Add blank page space", false, () => this.host.addBlankPage(this.view));
 				this.menuItem(el, s.inkVisible ? "eye-off" : "eye", s.inkVisible ? "Hide ink" : "Show ink", false, () =>
 					set({ inkVisible: !s.inkVisible }),
 				);
 				if (this.host.showMouseToggle) {
 					this.menuItem(el, "mouse-pointer-2", "Mouse draws", s.mouseDraws, () => set({ mouseDraws: !s.mouseDraws }));
 				}
+				el.createDiv({ cls: "pl-pop-divider" });
 				// [Stage D]
 				this.menuItem(el, "file-down", "Include ink in PDF export", s.includeInkInPdf, () => set({ includeInkInPdf: !s.includeInkInPdf }));
 				// [Stage H] one-shot exports: the toggle above stays the default for Obsidian's own export.
@@ -957,10 +976,12 @@ export class InkToolbar {
 						set({ toolbarPos: null, toolbarEdge: "bottom" }),
 					);
 				}
+				el.createDiv({ cls: "pl-pop-divider" });
 				this.subtitle(el, "Zoom (or 2-finger pinch)");
 				this.segmented(el, [
 					{ label: "−", active: false, run: () => this.host.zoomOut(this.view) },
 					{ label: formatZoomPercent(this.host.getZoom(this.view)), active: Math.abs(this.host.getZoom(this.view) - 1) < 0.01, run: () => this.host.resetZoom(this.view) },
+					...(this.host.fitPage ? [{ label: "Fit", active: false, run: () => this.host.fitPage!(this.view) }] : []),
 					{ label: "+", active: false, run: () => this.host.zoomIn(this.view) },
 				]);
 				this.subtitle(el, "Page boundary guides");
@@ -978,6 +999,15 @@ export class InkToolbar {
 						label: PAGE_GUIDE_LABELS[f],
 						active: s.pageGuide === f,
 						run: () => set({ pageGuide: f }),
+					})),
+				);
+				this.subtitle(el, "Paper template");
+				this.segmented(
+					el,
+					PAPER_TEMPLATES.map((tpl: PaperTemplate) => ({
+						label: PAPER_TEMPLATE_LABELS[tpl],
+						active: s.paperTemplate === tpl,
+						run: () => set({ paperTemplate: tpl }),
 					})),
 				);
 				break;
@@ -1065,8 +1095,8 @@ export class InkToolbar {
 					);
 				}
 				this.toggle(el, "Erase highlighter only", s.eraseHighlighterOnly, () => set({ eraseHighlighterOnly: !s.eraseHighlighterOnly }));
-				this.subtitle(el, "Switch to the eraser by");
-				this.toggle(el, "Double-tap with the Pencil tip", s.doubleTapEraser, () => set({ doubleTapEraser: !s.doubleTapEraser }));
+				this.subtitle(el, "Quick erase");
+				this.toggle(el, "Pencil tip double-tap", s.doubleTapEraser, () => set({ doubleTapEraser: !s.doubleTapEraser }));
 				if (s.doubleTapEraser) {
 					this.segmented(
 						el,
@@ -1079,47 +1109,21 @@ export class InkToolbar {
 						"Double-tap action",
 					);
 				}
-				this.toggle(el, "Scribbling over ink", s.scribbleErase, () => set({ scribbleErase: !s.scribbleErase }));
+				this.toggle(el, "Scribble to erase", s.scribbleErase, () => set({ scribbleErase: !s.scribbleErase }));
 				break;
 			case "geometry":
-				this.title(el, "Geometry");
-				this.subtitle(el, "Shapes");
+				this.title(el, "Shapes");
 				for (const row of SHAPE_ROWS) {
 					this.segmented(el, row.map(([shape, label]) => ({ label, active: s.tool === "pen" && s.penShape === shape, run: () => {
 						this.closePopover();
 						set({ tool: "pen", penShape: shape });
 					} })));
 				}
-				this.subtitle(el, "Rulers & drawing guides");
-				this.toggle(el, "Straight ruler", s.ruler, () =>
-					set(s.ruler ? { ruler: false } : { tool: "pen", penShape: "freehand", ruler: true, setSquare: false, compass: false, inkVisible: true }),
-				);
-				this.toggle(el, "Set square", s.setSquare, () =>
-					set(s.setSquare ? { setSquare: false } : { tool: "pen", penShape: "freehand", ruler: false, setSquare: true, compass: false, inkVisible: true }),
-				);
-				this.toggle(el, "Compass", s.compass, () =>
-					set(s.compass ? { compass: false } : { tool: "pen", penShape: "freehand", ruler: false, setSquare: false, compass: true, inkVisible: true }),
-				);
-				this.subtitle(el, "Page limits (PDF preview)");
-				this.segmented(
-					el,
-					(["off", "A4", "A4-landscape"] as PageGuideFormat[]).map((f) => ({
-						label: PAGE_GUIDE_LABELS[f],
-						active: s.pageGuide === f,
-						run: () => set({ pageGuide: f }),
-					})),
-				);
-				this.segmented(
-					el,
-					(["A3", "A3-landscape", "Letter"] as PageGuideFormat[]).map((f) => ({
-						label: PAGE_GUIDE_LABELS[f],
-						active: s.pageGuide === f,
-						run: () => set({ pageGuide: f }),
-					})),
-				);
 				break;
 			case "pen":
 				this.title(el, "Pen");
+				this.renderPenFavorites(el, s, set);
+				this.renderWidthSlider(el, s, set);
 				this.segmented(
 					el,
 					[
@@ -1127,7 +1131,7 @@ export class InkToolbar {
 						{ label: "Fountain", active: s.penFeel === "notes", run: () => set({ penFeel: "notes" }) },
 						{ label: "Pencil", active: s.penFeel === "pencil", run: () => set({ penFeel: "pencil" }) },
 					],
-					"Pen type",
+					"Pen feel",
 				);
 				this.segmented(
 					el,
@@ -1189,7 +1193,7 @@ export class InkToolbar {
 					"Selects",
 				);
 				el.createDiv({ cls: "pl-pop-hint", text: SELECT_HINT });
-				this.menuItem(el, "text-cursor", "Done — back to the text cursor", false, () => this.host.setDeskSelect(false));
+				this.menuItem(el, "text-cursor", "Done selecting", false, () => this.host.setDeskSelect(false));
 				break;
 			case "lasso":
 				this.title(el, "Lasso selects");
@@ -1212,6 +1216,7 @@ export class InkToolbar {
 					"Tool",
 				);
 				if (s.tool === "pen") {
+					this.renderPenFavorites(el, s, set);
 					this.segmented(
 						el,
 						[
@@ -1219,7 +1224,7 @@ export class InkToolbar {
 							{ label: "Fountain", active: s.penFeel === "notes", run: () => set({ penFeel: "notes" }) },
 							{ label: "Pencil", active: s.penFeel === "pencil", run: () => set({ penFeel: "pencil" }) },
 						],
-						"Pen type",
+						"Pen feel",
 					);
 					this.segmented(
 						el,
@@ -1257,6 +1262,96 @@ export class InkToolbar {
 
 	private subtitle(parent: HTMLElement, text: string): void {
 		parent.createDiv({ cls: "pl-pop-subtitle", text });
+	}
+
+	private renderPenFavorites(parent: HTMLElement, s: PencilSettings, set: (patch: Partial<PencilSettings>) => void): void {
+		const row = parent.createDiv({ cls: "pl-pop-row" });
+		const head = row.createDiv({ cls: "pl-pop-label-row" });
+		head.createSpan({ cls: "pl-pop-label", text: "Favorites" });
+		const pinBtn = head.createSpan({ cls: "pl-fav-pin", text: "Save current", attr: { role: "button", tabindex: "-1" } });
+		onTap(pinBtn, () => {
+			const curW = s.penWidths[s.penPreset];
+			const matchIdx = s.penFavorites.findIndex((f) => f.feel === s.penFeel && f.color === s.penColor);
+			const targetIdx = matchIdx >= 0 ? matchIdx : s.penFavorites.length - 1;
+			const next = s.penFavorites.map((f, i) =>
+				i === targetIdx ? { ...f, feel: s.penFeel, color: s.penColor, width: curW } : f,
+			);
+			set({ penFavorites: next });
+		});
+		const list = row.createDiv({ cls: "pl-fav-row" });
+		const curW = s.penWidths[s.penPreset];
+		for (const fav of s.penFavorites) {
+			const active = s.penFeel === fav.feel && s.penColor === fav.color && Math.abs(curW - fav.width) < 0.05;
+			const chip = list.createDiv({
+				cls: `pl-fav-chip${active ? " is-active" : ""}`,
+				attr: { role: "button", tabindex: "-1", "aria-label": `${fav.label} (${fav.width} px)` },
+			});
+			chip.createSpan({ cls: "pl-fav-dot" }).style.background = cssColor(fav.color);
+			chip.createSpan({ cls: "pl-fav-text", text: `${fav.label} · ${fav.width}` });
+			onTap(chip, () => {
+				set({
+					tool: "pen",
+					penFeel: fav.feel,
+					penColor: fav.color,
+					penWidths: { ...s.penWidths, [s.penPreset]: fav.width },
+				});
+			});
+		}
+	}
+
+	private renderWidthSlider(parent: HTMLElement, s: PencilSettings, set: (patch: Partial<PencilSettings>) => void): void {
+		const doc = parent.ownerDocument;
+		const preset = s.penPreset;
+		const width = s.penWidths[preset];
+		const row = parent.createDiv({ cls: "pl-pop-row" });
+		const head = row.createDiv({ cls: "pl-pop-label-row" });
+		head.createSpan({ cls: "pl-pop-label", text: `Stroke width (${preset})` });
+		const valEl = head.createSpan({ cls: "pl-width-val", text: `${width} px` });
+
+		const box = row.createDiv({ cls: "pl-width-box" });
+		const svg = doc.createElementNS(SVG_NS, "svg");
+		svg.setAttribute("viewBox", "0 0 120 24");
+		svg.setAttribute("class", "pl-width-preview");
+		const previewPath = doc.createElementNS(SVG_NS, "path");
+		previewPath.setAttribute("d", "M 8 14 C 30 4, 50 4, 62 12 S 92 20, 112 9");
+		previewPath.setAttribute("fill", "none");
+		previewPath.setAttribute("stroke-linecap", "round");
+		previewPath.setAttribute("stroke-linejoin", "round");
+		previewPath.setAttribute("stroke-width", String(Math.min(12, width)));
+		previewPath.style.stroke = cssColor(s.penColor, "pen");
+		if (preset === "dashed") previewPath.setAttribute("stroke-dasharray", "7 5");
+		svg.appendChild(previewPath);
+		box.appendChild(svg);
+
+		if ("createElement" in doc) {
+			const input = doc.createElement("input");
+			input.type = "range";
+			input.className = "pl-width-slider";
+			input.min = "0.5";
+			input.max = "12";
+			input.step = "0.1";
+			input.value = String(width);
+			input.setAttribute("aria-label", "Stroke width");
+			input.addEventListener("pointerdown", (e) => {
+				e.stopPropagation();
+				this.slidingWidth = true;
+			});
+			input.addEventListener("input", () => {
+				const v = Math.round(Number(input.value) * 10) / 10;
+				if (!Number.isFinite(v)) return;
+				valEl.textContent = `${v} px`;
+				previewPath.setAttribute("stroke-width", String(Math.min(12, v)));
+				set({ penWidths: { ...this.host.getSettings().penWidths, [preset]: v } });
+			});
+			const endSlide = () => {
+				if (!this.slidingWidth) return;
+				this.slidingWidth = false;
+			};
+			input.addEventListener("change", endSlide);
+			input.addEventListener("pointerup", endSlide);
+			input.addEventListener("pointercancel", endSlide);
+			box.appendChild(input);
+		}
 	}
 
 	private renderPaletteSwatches(parent: HTMLElement, colors: readonly PaletteColor[], current: string, select: (c: string) => void): void {
@@ -1330,6 +1425,8 @@ export class InkToolbar {
 		});
 		b.addClass("pl-tool");
 		b.dataset.tool = tool;
+		b.setAttribute("aria-haspopup", "menu");
+		b.setAttribute("aria-expanded", "false");
 		this.toolBtns.set(tool, b);
 	}
 
@@ -1355,7 +1452,31 @@ const SELECT_ICON = "square-dashed-mouse-pointer";
 const SELECT_HINT =
 	"Click a stroke or drag around ink. Click empty space (or Esc twice) to go back to typing · Delete removes · ⌘/Ctrl C, X, V, D copy, cut, paste, duplicate";
 const SELECT_OFF_LABEL = "Select ink: drag a rectangle or click a stroke (tap again for options)";
-const SELECT_ON_LABEL = "Select is on — click empty space in the note to type again (tap for options)";
+const SELECT_ON_LABEL = "Selection mode active — click empty space to type";
+
+function createFxSvgIcon(doc: Document, size: number): SVGSVGElement {
+	const svg = doc.createElementNS(SVG_NS, "svg");
+	svg.setAttribute("viewBox", "0 0 24 24");
+	svg.setAttribute("width", String(size));
+	svg.setAttribute("height", String(size));
+	svg.setAttribute("fill", "none");
+	svg.setAttribute("stroke", "currentColor");
+	svg.setAttribute("stroke-width", "1.8");
+	svg.setAttribute("stroke-linecap", "round");
+	svg.setAttribute("stroke-linejoin", "round");
+	svg.setAttribute("class", "svg-icon pl-fx-svg");
+	for (const d of [
+		"M10 6.5c-.6-1-2.1-1-2.7.2L4.6 18.5",
+		"M4 11.5h5",
+		"M13 11l6 7",
+		"M19 11l-6 7",
+	]) {
+		const p = doc.createElementNS(SVG_NS, "path");
+		p.setAttribute("d", d);
+		svg.appendChild(p);
+	}
+	return svg;
+}
 
 /** Touch events swallowed while the toolbar is being dragged. */
 const DRAG_GUARDED = ["touchstart", "touchmove", "touchend", "touchcancel"] as const;

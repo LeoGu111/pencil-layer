@@ -16,9 +16,12 @@ import { DOC_FONTS, DocFont, EXPORT_STYLES, ExportStyle } from "./docStyle";
 import { PencilGestureAction, sanitizePencilGestureAction } from "./pencilGestures";
 import type { MathDelimiters, MathVisionProvider } from "./mathLatex";
 import { PAGE_GUIDE_FORMATS, PageGuideFormat } from "./pageGuides";
+import { PAPER_TEMPLATES, PAPER_TEMPLATE_LABELS, PaperTemplate, sanitizePaperTemplate } from "./paperTemplate";
 
 export type { MathDelimiters, MathVisionProvider } from "./mathLatex";
 export type { PageGuideFormat } from "./pageGuides";
+export { PAPER_TEMPLATES, PAPER_TEMPLATE_LABELS };
+export type { PaperTemplate };
 
 export type GeminiModel = "gemini-2.5-flash" | "gemini-2.5-pro" | "gemini-2.5-flash-lite";
 export const DEFAULT_GEMINI_MODEL: GeminiModel = "gemini-2.5-flash";
@@ -49,6 +52,14 @@ export interface PenWidths {
 	thick: number;
 }
 
+export interface PenFavorite {
+	id: string;
+	label: string;
+	feel: PenFeel;
+	color: string;
+	width: number;
+}
+
 export interface SyncedSettings {
 	tool: ActiveTool;
 	penPreset: PenPreset;
@@ -59,6 +70,8 @@ export interface SyncedSettings {
 	penFeel: PenFeel;
 	/** On-screen widths in px of the three pen presets. */
 	penWidths: PenWidths;
+	/** Quick-access pen favorite slots (1..4 presets of feel, color, and width). */
+	penFavorites: PenFavorite[];
 	inkVisible: boolean;
 	/** Draw and hold to snap to a shape (pen only). */
 	shapeSnap: boolean;
@@ -150,6 +163,10 @@ export interface LocalSettings {
 	geminiModel: GeminiModel;
 	/** Visual sheet boundary guides in editor (A4, A3, Letter, or off) matching PDF print dimensions. */
 	pageGuide: PageGuideFormat;
+	/** Calibrated paper background pattern (blank, dots, grid, ruled). */
+	paperTemplate: PaperTemplate;
+	/** Whether the active paper template is rendered into exported PDFs. */
+	includePaperInPdf: boolean;
 	/** Tap empty space in the note to pad newlines/NBSP so the cursor lands there (auto-cleaned if unused). */
 	tapToType: boolean;
 	/**
@@ -183,6 +200,8 @@ export const LOCAL_KEYS: readonly (keyof LocalSettings)[] = [
 	"geminiApiKey",
 	"geminiModel",
 	"pageGuide",
+	"paperTemplate",
+	"includePaperInPdf",
 	"tapToType",
 	"eraserMode",
 	"eraserSize",
@@ -225,6 +244,13 @@ export const HIGHLIGHTER_COLORS: readonly PaletteColor[] = [
 export const DEFAULT_PEN_WIDTHS: Readonly<PenWidths> = { thin: 1.6, dashed: 1.6, thick: 2.7 };
 export const PEN_WIDTH_MIN = 0.5;
 export const PEN_WIDTH_MAX = 20;
+
+export const DEFAULT_PEN_FAVORITES: readonly PenFavorite[] = [
+	{ id: "fav-1", label: "Fine", feel: "ball", color: "ink", width: 1.6 },
+	{ id: "fav-2", label: "Fountain", feel: "notes", color: "#03468F", width: 2.0 },
+	{ id: "fav-3", label: "Accent", feel: "ball", color: "#FF0000", width: 1.4 },
+	{ id: "fav-4", label: "Sketch", feel: "pencil", color: "ink", width: 2.4 },
+];
 
 /** Hold delay bounds/default for snap to shape (ms). */
 export const DEFAULT_HOLD_MS = SNAP_HOLD_MS;
@@ -275,6 +301,7 @@ export const DEFAULT_SYNCED: Readonly<SyncedSettings> = {
 	highlighterWidth: "normal",
 	penFeel: "ball",
 	penWidths: DEFAULT_PEN_WIDTHS,
+	penFavorites: DEFAULT_PEN_FAVORITES.map((f) => ({ ...f })),
 	inkVisible: true,
 	shapeSnap: true,
 	shapeHoldMs: DEFAULT_HOLD_MS,
@@ -321,6 +348,8 @@ export function defaultLocal(_isMobile: boolean): LocalSettings {
 		geminiApiKey: "",
 		geminiModel: DEFAULT_GEMINI_MODEL,
 		pageGuide: "A4",
+		paperTemplate: "none",
+		includePaperInPdf: true,
 		tapToType: true,
 		eraserMode: "stroke",
 		eraserSize: "m",
@@ -391,6 +420,29 @@ export function sanitizeMathAutoDelayMs(v: unknown, fallback = DEFAULT_MATH_AUTO
 	return Math.min(Math.max(Math.round(n), MATH_AUTO_DELAY_MIN), MATH_AUTO_DELAY_MAX);
 }
 
+/** Sanitize quick-access pen favorites (1..4 items), falling back to `DEFAULT_PEN_FAVORITES` on invalid input. */
+export function sanitizePenFavorites(raw: unknown): PenFavorite[] {
+	if (
+		!Array.isArray(raw) ||
+		raw.length === 0 ||
+		raw.length > 4 ||
+		raw.some((item) => !item || typeof item !== "object" || Array.isArray(item))
+	) {
+		return DEFAULT_PEN_FAVORITES.map((f) => ({ ...f }));
+	}
+	return raw.map((item, i) => {
+		const def = DEFAULT_PEN_FAVORITES[i];
+		const obj = item as Record<string, unknown>;
+		return {
+			id: typeof obj.id === "string" && obj.id.trim() !== "" ? obj.id.trim() : def.id,
+			label: typeof obj.label === "string" && obj.label.trim() !== "" ? obj.label.trim() : def.label,
+			feel: FEELS.includes(obj.feel as PenFeel) ? (obj.feel as PenFeel) : def.feel,
+			color: inPalette(PEN_COLORS, obj.color) ? obj.color : def.color,
+			width: sanitizeWidth(obj.width, def.width),
+		};
+	});
+}
+
 /**
  * Synced settings from `data.json` (any shape, incl. M1's). Unknown/invalid values fall back to
  * defaults; M1-only keys (penSize, highlighterSize, toolbarVisible, mouseDraws) are dropped;
@@ -425,6 +477,7 @@ export function sanitizeSynced(raw: unknown, opts?: { isIosApp?: boolean }): Syn
 			dashed: sanitizeWidth(w.dashed ?? w.dotted, DEFAULT_PEN_WIDTHS.dashed),
 			thick: sanitizeWidth(w.thick, DEFAULT_PEN_WIDTHS.thick),
 		},
+		penFavorites: sanitizePenFavorites(r.penFavorites),
 		inkVisible: typeof r.inkVisible === "boolean" ? r.inkVisible : DEFAULT_SYNCED.inkVisible,
 		shapeSnap: typeof r.shapeSnap === "boolean" ? r.shapeSnap : DEFAULT_SYNCED.shapeSnap,
 		shapeHoldMs: legacy && r.shapeHoldMs === 450 ? DEFAULT_HOLD_MS : sanitizeHoldMs(r.shapeHoldMs),
@@ -498,6 +551,8 @@ export function sanitizeLocal(raw: unknown, isMobile: boolean): LocalSettings {
 		geminiApiKey: typeof r.geminiApiKey === "string" ? r.geminiApiKey : d.geminiApiKey,
 		geminiModel: sanitizeGeminiModel(r.geminiModel, d.geminiModel),
 		pageGuide: oneOf(PAGE_GUIDE_FORMATS, r.pageGuide, d.pageGuide),
+		paperTemplate: sanitizePaperTemplate(r.paperTemplate, d.paperTemplate),
+		includePaperInPdf: bool(r.includePaperInPdf, d.includePaperInPdf),
 		tapToType: bool(r.tapToType, d.tapToType),
 		eraserMode: oneOf(ERASER_MODES, r.eraserMode, d.eraserMode),
 		eraserSize: oneOf(ERASER_SIZES, r.eraserSize, d.eraserSize),

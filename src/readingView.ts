@@ -22,9 +22,11 @@
  */
 import { App, MarkdownPostProcessorContext, MarkdownRenderChild, MarkdownView, Plugin, TFile } from "obsidian";
 import { dashArray, isCenterline, strokeToPath, bbox } from "./geometry";
-import { InkFile, Stroke, isEmptyInk, resolveAnchor } from "./model";
+import { InkFile, Stroke, emptyInk, isEmptyInk, penStyleOf, resolveAnchor } from "./model";
 import type { PencilSettings } from "./settings";
 import { InkTarget, PAPER_INK, inkColor } from "./inkColor"; // [Stage L]
+import { GRAPHITE_FILTER_ID, meanPressure, strokePaintSpec } from "./inkStyle";
+import { PaperTemplate, paperPatternSpec } from "./paperTemplate";
 import type { InkStore } from "./store";
 import { Row, mergeRows, rowsPath } from "./textHighlight";
 import { charNeedle, charOrigin } from "./charAnchor";
@@ -79,7 +81,6 @@ export interface ReadingHost {
 const SVG_NS = "http://www.w3.org/2000/svg";
 /** "ink" color in the PDF (always printed on white). [Stage L] see inkColor.ts. */
 export const PRINT_INK = PAPER_INK;
-const HL_OPACITY = "0.35";
 const SVG_CLASS = "pl-reading-ink";
 /** Set on a section whose bottom margin we enlarged (room for ink in collapsed blank lines). */
 const GAP_ATTR = "data-pl-gap";
@@ -115,6 +116,10 @@ interface Layout {
 	printTop?: number;
 	/** Optional per-render deduplication set so a stroke is never painted twice across sections. */
 	drawnIds?: Set<string>;
+	/** Optional paper template rendered behind strokes when enabled. */
+	paperTemplate?: PaperTemplate;
+	/** Whether to include the paper template during PDF export. */
+	includePaperInPdf?: boolean;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -409,13 +414,104 @@ function createReadingSvg(doc: Document, cls: string, width: number, height: num
 	return svg;
 }
 
+/** Append `<defs>` (graphite grain filter and/or paper pattern) plus background `<rect>` behind ink groups. */
+function appendReadingDefs(
+	doc: Document,
+	svg: SVGSVGElement,
+	opts: {
+		graphite: boolean;
+		paperTemplate?: Exclude<PaperTemplate, "none">;
+		paperWidth: number;
+		paperHeight: number;
+		patId: string;
+	},
+): void {
+	if (!opts.graphite && !opts.paperTemplate) return;
+	const defs = svgEl(doc, "defs");
+	if (opts.graphite) {
+		const filter = svgEl(doc, "filter");
+		filter.setAttribute("id", GRAPHITE_FILTER_ID);
+		filter.setAttribute("x", "-5%");
+		filter.setAttribute("y", "-5%");
+		filter.setAttribute("width", "110%");
+		filter.setAttribute("height", "110%");
+		const turb = svgEl(doc, "feTurbulence");
+		turb.setAttribute("type", "fractalNoise");
+		turb.setAttribute("baseFrequency", "0.75");
+		turb.setAttribute("numOctaves", "2");
+		turb.setAttribute("seed", "3");
+		turb.setAttribute("result", "noise");
+		const disp = svgEl(doc, "feDisplacementMap");
+		disp.setAttribute("in", "SourceGraphic");
+		disp.setAttribute("in2", "noise");
+		disp.setAttribute("scale", "1.1");
+		disp.setAttribute("xChannelSelector", "R");
+		disp.setAttribute("yChannelSelector", "G");
+		disp.setAttribute("result", "displaced");
+		const comp = svgEl(doc, "feComposite");
+		comp.setAttribute("in", "displaced");
+		comp.setAttribute("in2", "SourceGraphic");
+		comp.setAttribute("operator", "in");
+		filter.append(turb, disp, comp);
+		defs.appendChild(filter);
+	}
+	if (opts.paperTemplate) {
+		const spec = paperPatternSpec(opts.paperTemplate);
+		const pat = svgEl(doc, "pattern");
+		pat.setAttribute("id", opts.patId);
+		pat.setAttribute("width", String(spec.width));
+		pat.setAttribute("height", String(spec.height));
+		pat.setAttribute("patternUnits", "userSpaceOnUse");
+		if (spec.kind === "dots") {
+			const dot = svgEl(doc, "circle");
+			dot.setAttribute("class", "pl-paper-dot");
+			dot.setAttribute("cx", String(spec.width / 2));
+			dot.setAttribute("cy", String(spec.height / 2));
+			dot.setAttribute("r", String(spec.dotRadius ?? 1));
+			pat.appendChild(dot);
+		} else if (spec.kind === "grid") {
+			const path = svgEl(doc, "path");
+			path.setAttribute("class", "pl-paper-line");
+			path.setAttribute("d", `M ${spec.width} 0 L 0 0 0 ${spec.height}`);
+			path.setAttribute("fill", "none");
+			pat.appendChild(path);
+		} else {
+			const path = svgEl(doc, "path");
+			path.setAttribute("class", "pl-paper-line");
+			path.setAttribute("d", `M 0 ${spec.height} H ${spec.width}`);
+			path.setAttribute("fill", "none");
+			pat.appendChild(path);
+		}
+		defs.appendChild(pat);
+	}
+	svg.appendChild(defs);
+	if (opts.paperTemplate) {
+		const rect = svgEl(doc, "rect");
+		rect.setAttribute("class", "pl-paper-pattern");
+		rect.setAttribute("x", "0");
+		rect.setAttribute("y", "0");
+		rect.setAttribute("width", String(Math.max(1, opts.paperWidth)));
+		rect.setAttribute("height", String(Math.max(1, opts.paperHeight)));
+		rect.setAttribute("fill", `url(#${opts.patId})`);
+		svg.appendChild(rect);
+	}
+}
+
 /** Paint an ink path like the editor overlay (centerline pens stroked, everything else filled). */
-function paintPath(el: SVGPathElement, s: Pick<Stroke, "tool" | "style" | "size" | "color">, target: InkTarget): void {
+function paintPath(
+	el: SVGPathElement,
+	s: Pick<Stroke, "tool" | "style" | "size" | "color" | "points">,
+	target: InkTarget,
+): boolean {
 	// [Stage L] theme-adaptive on screen (CSS variables), black on white paper in print.
 	const color = inkColor(s.color, target, s.tool);
-	if (s.tool === "highlighter") el.setAttribute("opacity", HL_OPACITY);
-	else if (s.style === "pencil") el.setAttribute("opacity", "0.78");
-	else if (s.style === "marker") el.setAttribute("opacity", "0.88");
+	const spec = strokePaintSpec(s.tool, penStyleOf(s), meanPressure(s.points));
+	if (spec.opacity < 1) el.setAttribute("opacity", String(spec.opacity));
+	else el.removeAttribute("opacity");
+	if (spec.multiplyLight) el.setAttribute("data-multiply", "1");
+	else el.removeAttribute("data-multiply");
+	if (spec.graphiteFilter) el.setAttribute("filter", `url(#${GRAPHITE_FILTER_ID})`);
+	else el.removeAttribute("filter");
 	if (isCenterline(s)) {
 		el.setAttribute("fill", "none");
 		el.setAttribute("stroke", color);
@@ -432,6 +528,7 @@ function paintPath(el: SVGPathElement, s: Pick<Stroke, "tool" | "style" | "size"
 		if (isCenterline(s)) el.style.stroke = color;
 		else el.style.fill = color;
 	}
+	return spec.graphiteFilter;
 }
 
 /** Remove our drawing from a section element. */
@@ -514,7 +611,11 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 	}
 	const existing = Array.from(el.children).filter((c) => c.classList.contains(SVG_CLASS));
 	removeSpaces(el);
-	if (own.length === 0 && texts.length === 0) {
+	const activePaper: Exclude<PaperTemplate, "none"> | undefined =
+		lay.paperTemplate && lay.paperTemplate !== "none" && (!lay.print || lay.includePaperInPdf)
+			? lay.paperTemplate
+			: undefined;
+	if (own.length === 0 && texts.length === 0 && !activePaper) {
 		clearSection(el);
 		return 0;
 	}
@@ -531,14 +632,16 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 	const target: InkTarget = lay.print ? "paper" : "screen";
 	const multiply = doc.body.classList.contains("theme-light") || lay.print;
 
-	const svg = createReadingSvg(doc, SVG_CLASS, Math.round(elRect.width / sx), Math.round(height), multiply);
+	const svgW = Math.round(elRect.width / sx);
+	const svgH = Math.round(height);
+	const svg = createReadingSvg(doc, SVG_CLASS, svgW, svgH, multiply);
 	const gHl = svgEl(doc, "g");
 	gHl.setAttribute("class", "pl-hl");
 	const gPen = svgEl(doc, "g");
 	gPen.setAttribute("class", "pl-pen");
-	svg.append(gHl, gPen);
 
 	let drawn = 0;
+	let needsGraphite = false;
 	let inkBottom = -Infinity;
 	const placed: { s: Stroke; d: string; x: number; y: number; from: number; to: number }[] = [];
 	const addPath = (s: Stroke, d: string, y: number, x = 0, band?: Band): SVGPathElement | null => {
@@ -547,7 +650,7 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 		p.setAttribute("d", d);
 		const r2 = (v: number) => Math.round(v * 100) / 100;
 		if (y !== 0 || x !== 0) p.setAttribute("transform", `translate(${r2(x)} ${r2(y)})`);
-		paintPath(p, s, target);
+		if (paintPath(p, s, target)) needsGraphite = true;
 		(s.tool === "highlighter" ? gHl : gPen).appendChild(p);
 		if (band) placed.push({ s, d, x, y, ...band });
 		drawn++;
@@ -584,14 +687,24 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 		inkBottom = Math.max(inkBottom, band.to);
 	}
 
+	const atEnd = range.to >= lines.length - 1;
+	const roomPx = reserveSpace(inkBottom, height, range.to - lineEnd, lh, { atEnd, pad: atEnd ? 2 : 4 });
+	const paperH = Math.max(svgH, Math.ceil(height + Math.max(0, roomPx)));
+	appendReadingDefs(doc, svg, {
+		graphite: needsGraphite,
+		paperTemplate: activePaper,
+		paperWidth: svgW,
+		paperHeight: paperH,
+		patId: activePaper ? `pl-paper-rd-${activePaper}` : "",
+	});
+	svg.append(gHl, gPen);
+
 	for (const c of existing) c.remove();
 	for (const c of Array.from(el.children)) if (c.classList.contains(ROOM_SLICE_CLASS)) c.remove();
 	if (!el.classList.contains(HOST_CLASS)) el.classList.add(HOST_CLASS);
 	el.appendChild(svg);
 	// Room for ink drawn in the blank lines below the block (they collapse in Reading view).
 	// The note's last section also makes room for ink drawn below the end of the note (Stage I).
-	const atEnd = range.to >= lines.length - 1;
-	const roomPx = reserveSpace(inkBottom, height, range.to - lineEnd, lh, { atEnd, pad: atEnd ? 2 : 4 });
 	if (lay.print && atEnd && lay.pageHeight && roomPx > 0) {
 		const sectionTop = lay.printTop !== undefined ? Math.max(0, (top - lay.printTop) / sy) : 0;
 		const firstRoom = new Pager(lay.pageHeight).room(sectionTop + height);
@@ -621,7 +734,7 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 					sgHl.setAttribute("class", "pl-hl");
 					const sgPen = svgEl(doc, "g");
 					sgPen.setAttribute("class", "pl-pen");
-					sliceSvg.append(sgHl, sgPen);
+					let sliceGraphite = false;
 					for (const item of placed) {
 						const localBand = { from: item.from - height, to: item.to - height };
 						if (!inSlice(localBand, slice)) continue;
@@ -630,9 +743,17 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 						const ty = item.y - height - slice.from;
 						const r2 = (v: number) => Math.round(v * 100) / 100;
 						if (ty !== 0 || item.x !== 0) p.setAttribute("transform", `translate(${r2(item.x)} ${r2(ty)})`);
-						paintPath(p, item.s, target);
+						if (paintPath(p, item.s, target)) sliceGraphite = true;
 						(item.s.tool === "highlighter" ? sgHl : sgPen).appendChild(p);
 					}
+					appendReadingDefs(doc, sliceSvg, {
+						graphite: sliceGraphite,
+						paperTemplate: activePaper,
+						paperWidth: w,
+						paperHeight: sliceH,
+						patId: activePaper ? `pl-paper-rd-${activePaper}-s${si}` : "",
+					});
+					sliceSvg.append(sgHl, sgPen);
 					div.appendChild(sliceSvg);
 				}
 				return drawn;
@@ -855,19 +976,35 @@ export class ReadingInk {
 		// Not rendered (the leaf is in editing mode / hidden): measurements would be stale. The
 		// ResizeObserver fires again when it is shown (its size goes from 0 to its real size).
 		if (el.getClientRects().length === 0) return;
+		const settings = this.host.getSettings();
+		const { paperTemplate, includePaperInPdf } = this.paperOptions();
+		const showPaper = settings.inkVisible && paperTemplate !== "none";
 		const ink = this.host.store.get(sec.path);
-		if (!ink || isEmptyInk(ink)) {
+		if ((!ink || isEmptyInk(ink)) && !showPaper) {
 			clearSection(el);
 			return;
 		}
 		const lines = splitLines(info.text);
 		const range = ownedRange(lines, info.lineStart, info.lineEnd, nextStart !== undefined ? { nextStart } : {});
 		try {
-			const shown = this.host.getSettings().inkVisible ? ink : { ...ink, strokes: [] };
-			drawSection(el, { lines, lineStart: info.lineStart, lineEnd: info.lineEnd, range, print: false, drawnIds }, shown);
+			const effectiveInk = ink ?? emptyInk();
+			const shown = settings.inkVisible ? effectiveInk : { ...effectiveInk, strokes: [] };
+			drawSection(
+				el,
+				{ lines, lineStart: info.lineStart, lineEnd: info.lineEnd, range, print: false, drawnIds, paperTemplate, includePaperInPdf },
+				shown,
+			);
 		} catch (err) {
 			console.error("[ink-pages] reading view ink failed", err);
 		}
+	}
+
+	private paperOptions(): { paperTemplate: PaperTemplate; includePaperInPdf: boolean } {
+		const s = this.host.getSettings();
+		return {
+			paperTemplate: s.paperTemplate ?? "none",
+			includePaperInPdf: s.includePaperInPdf ?? false,
+		};
 	}
 
 	// ----- PDF export -----------------------------------------------------------------------
@@ -893,7 +1030,9 @@ export class ReadingInk {
 			if (!(file instanceof TFile)) return;
 			const [text, loaded] = await Promise.all([this.host.app.vault.cachedRead(file), this.host.store.load(path)]);
 			const ink: InkFile = withInk ? loaded : { ...loaded, strokes: [] };
-			if (isEmptyInk(ink)) return;
+			const { paperTemplate, includePaperInPdf } = this.paperOptions();
+			const printPaper = paperTemplate !== "none" && includePaperInPdf;
+			if (isEmptyInk(ink) && !printPaper) return;
 			await waitImages(el, 4000);
 			const rawCfg = this.exportSettings();
 			const cfg = rawCfg ?? pageGuidePrintConfig(this.host.getSettings().pageGuide);
@@ -985,17 +1124,27 @@ export class ReadingInk {
 	}
 
 	private drawHosts(container: HTMLElement, lines: readonly string[], hosts: Host[], ink: InkFile, yScale: number, pageHeight: number, printTop: number): void {
-		if (isEmptyInk(ink)) return;
+		const { paperTemplate, includePaperInPdf } = this.paperOptions();
+		const printPaper = paperTemplate !== "none" && includePaperInPdf;
+		if (isEmptyInk(ink) && !printPaper) return;
 		const drawnIds = new Set<string>();
 		if (hosts.length === 0) {
 			// No metadata: the whole note as one block (proportional placement).
-			drawSection(container, { lines, lineStart: 0, lineEnd: lines.length - 1, range: { from: 0, to: lines.length - 1 }, print: true, yScale, pageHeight, printTop, drawnIds }, ink);
+			drawSection(
+				container,
+				{ lines, lineStart: 0, lineEnd: lines.length - 1, range: { from: 0, to: lines.length - 1 }, print: true, yScale, pageHeight, printTop, drawnIds, paperTemplate, includePaperInPdf },
+				ink,
+			);
 			return;
 		}
 		hosts.forEach((h, i) => {
 			const nextStart = i + 1 < hosts.length ? hosts[i + 1].lineStart : lines.length;
 			const range = ownedRange(lines, h.lineStart, h.lineEnd, { nextStart, isFirst: i === 0 });
-			drawSection(h.el, { lines, lineStart: h.lineStart, lineEnd: h.lineEnd, range, print: true, yScale, pageHeight, printTop, drawnIds }, ink);
+			drawSection(
+				h.el,
+				{ lines, lineStart: h.lineStart, lineEnd: h.lineEnd, range, print: true, yScale, pageHeight, printTop, drawnIds, paperTemplate, includePaperInPdf },
+				ink,
+			);
 		});
 	}
 

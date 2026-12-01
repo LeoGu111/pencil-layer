@@ -5,6 +5,7 @@ import {
 	ZOOM_MIN,
 	clampZoom,
 	distanceBetween,
+	fitPageZoom,
 	formatZoomPercent,
 	midpoint,
 	pinchScale,
@@ -105,5 +106,22 @@ describe("zoom helpers", () => {
 		});
 		expect(spacer.width).toBeGreaterThanOrEqual(Math.ceil(32 + 748 * 1.52 + 32));
 		expect(spacer.height).toBe(Math.ceil(1120 * 1.52));
+	});
+
+	it("computes fit-to-page zoom with margin and guards invalid dimensions", () => {
+		// 832 viewport - 32 margin = 800 available for an 800px sheet -> 1.0
+		expect(fitPageZoom(832, 800)).toBe(1);
+		// 1232 viewport - 32 margin = 1200 available for an 800px sheet -> 1.5
+		expect(fitPageZoom(1232, 800)).toBe(1.5);
+		// Negative margin is treated as 0
+		expect(fitPageZoom(1000, 500, -20)).toBe(2);
+		// Clamps to [ZOOM_MIN, ZOOM_MAX]
+		expect(fitPageZoom(100, 1000, 0)).toBe(ZOOM_MIN);
+		expect(fitPageZoom(5000, 500, 0)).toBe(ZOOM_MAX);
+		// Invalid inputs return 1
+		expect(fitPageZoom(0, 800)).toBe(1);
+		expect(fitPageZoom(800, 0)).toBe(1);
+		expect(fitPageZoom(NaN, 800)).toBe(1);
+		expect(fitPageZoom(800, Infinity)).toBe(1);
 	});
 });

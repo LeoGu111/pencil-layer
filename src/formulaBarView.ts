@@ -4,7 +4,7 @@
  * the Gemini AI assistant.
  */
 import type { EditorView } from "@codemirror/view";
-import { Notice, finishRenderMath, loadMathJax, renderMath } from "obsidian";
+import { Notice, finishRenderMath, loadMathJax, renderMath, setIcon } from "obsidian";
 import type { AssistantLaunchOptions } from "./aiAssistant";
 import { computedStyleOf, docOf, isDomNode, winOf } from "./dom";
 import { BBox, bbox } from "./geometry";
@@ -167,6 +167,7 @@ export class FormulaBarController {
 		if (bar) {
 			bar.empty();
 			const controls = bar.createDiv({ cls: "pl-math-controls" });
+			controls.createSpan({ cls: "pl-math-pulse", attr: { "aria-hidden": "true" } });
 			controls.createSpan({ cls: "pl-math-status", text: "Recognizing formula…" });
 			this.positionBar();
 		}
@@ -278,12 +279,15 @@ export class FormulaBarController {
 		const controls = bar.createDiv({ cls: "pl-math-controls" });
 		const count = this.buffer.length;
 		controls.createSpan({ cls: "pl-math-status", text: `Formula (${count} ${count === 1 ? "stroke" : "strokes"})` });
-		const go = controls.createEl("button", { cls: "mod-cta pl-math-btn", text: "→ LaTeX" });
+		const go = controls.createEl("button", { cls: "mod-cta pl-math-btn", attr: { "aria-label": "Convert to LaTeX" } });
+		setIcon(go.createSpan({ cls: "pl-math-btn-icon" }), "sparkles");
+		go.createSpan({ text: "Convert" });
 		onTap(go, () => {
 			this.cancelTimer();
 			void this.flushBuffer();
 		});
-		const cancel = controls.createEl("button", { cls: "pl-math-btn", text: "×" });
+		const cancel = controls.createEl("button", { cls: "pl-math-btn pl-math-close", attr: { "aria-label": "Dismiss formula bar" } });
+		setIcon(cancel.createSpan({ cls: "pl-math-btn-icon" }), "x");
 		onTap(cancel, () => {
 			this.clearBuffer();
 			this.clearBar();
@@ -340,6 +344,7 @@ export class FormulaBarController {
 		}
 		this.pendingMath = pending;
 		bar.empty();
+		const preview = bar.createDiv({ cls: "pl-math-preview", attr: { "aria-live": "polite" } });
 		const controls = bar.createDiv({ cls: "pl-math-controls" });
 		controls.createSpan({ cls: "pl-math-badge", text: usedVision ? "Gemini LaTeX" : "LaTeX" });
 		const input = controls.createEl("input", {
@@ -348,7 +353,6 @@ export class FormulaBarController {
 			value: pending.rawTex,
 			attr: { "aria-label": "Edit recognized LaTeX formula" },
 		});
-		const preview = bar.createDiv({ cls: "pl-math-preview", attr: { "aria-live": "polite" } });
 		this.updatePreview(preview, input.value);
 		input.addEventListener("input", () => this.updatePreview(preview, input.value));
 		input.addEventListener("keydown", (e) => {

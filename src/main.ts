@@ -28,6 +28,7 @@ import { PdfExporter } from "./exportPdf"; // [Stage H]
 import type { ExportChoice, ExportOptions } from "./exportOnce";
 import { styleExportLabel } from "./docStyle";
 import { PAGE_GUIDE_FORMATS, PAGE_GUIDE_LABELS, nextPageGuide } from "./pageGuides";
+import { PAPER_TEMPLATES, PAPER_TEMPLATE_LABELS, nextPaperTemplate } from "./paperTemplate";
 import { PENCIL_GESTURE_ACTIONS, PencilGestureAction, PencilGestureDetail, resolvePencilAction, resolvePencilGesture } from "./pencilGestures";
 import { AssistantLaunchOptions, GEMINI_MODELS, GEMINI_VIEW_TYPE, GEMINI_WEB_URL, GeminiAssistantModal } from "./aiAssistant";
 import { GeminiWebView } from "./geminiView";
@@ -361,6 +362,10 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		this.inkViewOf(view)?.resetZoom();
 	}
 
+	fitPage(view: MarkdownView): void {
+		this.inkViewOf(view)?.fitPage();
+	}
+
 	// -------------------------------------------------------------------------------------------
 	// [Stage F] Desktop Select tool (slim toolbar) — session state, not persisted: after a restart
 	// the mouse behaves normally until Select is picked again.
@@ -591,6 +596,15 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 			},
 		});
 		this.addCommand({
+			id: "cycle-paper-template",
+			name: "Cycle paper template (Blank / Dots / Grid / Ruled)",
+			callback: () => {
+				const next = nextPaperTemplate(this.settings.paperTemplate);
+				this.updateSettings({ paperTemplate: next });
+				new Notice(`Paper template: ${PAPER_TEMPLATE_LABELS[next]}`, 1800);
+			},
+		});
+		this.addCommand({
 			id: "toggle-ruler",
 			name: "Toggle straight ruler",
 			callback: () => {
@@ -605,6 +619,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		viewCommand("zoom-in-page", "Zoom page in", (v) => this.zoomIn(v));
 		viewCommand("zoom-out-page", "Zoom page out", (v) => this.zoomOut(v));
 		viewCommand("zoom-reset-page", "Reset page zoom (100%)", (v) => this.resetZoom(v));
+		viewCommand("fit-page-width", "Fit page to width", (v) => this.fitPage(v));
 		this.addCommand({
 			id: "open-gemini-assistant",
 			name: "Open Gemini AI assistant",
@@ -815,10 +830,20 @@ export class InkPagesSettingTab extends PluginSettingTab {
 			return;
 		}
 		this.plugin.updateSettings({ [key]: value });
+		if (
+			key === "shapeSnap" ||
+			key === "doubleTapEraser" ||
+			key === "eraserMode" ||
+			key === "mathProvider" ||
+			key === "paperTemplate"
+		) {
+			this.refreshTab();
+		}
 	}
 
 	override getSettingDefinitions(): SettingDefinitionItem[] {
 		const pageGuideOptions = Object.fromEntries(PAGE_GUIDE_FORMATS.map((f) => [f, PAGE_GUIDE_LABELS[f]]));
+		const paperTemplateOptions = Object.fromEntries(PAPER_TEMPLATES.map((t) => [t, PAPER_TEMPLATE_LABELS[t]]));
 		const doubleTapOptions = Object.fromEntries(
 			PENCIL_GESTURE_ACTIONS.filter((a) => a.value !== "system" && a.value !== "none").map((a) => [a.value, a.label]),
 		);
@@ -828,7 +853,7 @@ export class InkPagesSettingTab extends PluginSettingTab {
 		return [
 			{
 				name: "Show ink toolbar on this device",
-				desc: "Floating toolbar over the note (drag it by its grip, tap the grip to collapse or expand, hold or right-click it to snap to a preset position). Stored per device (default: shown). On desktop without \"Mouse draws\" it is the slim toolbar: Undo, Redo, Draw with mouse, Select, Show/Hide ink, More.",
+				desc: "Floating toolbar over the note (drag the grip to move, tap to collapse, hold or right-click to snap). Per-device setting.",
 				control: { type: "toggle", key: "toolbarVisible" },
 			},
 			{
@@ -837,38 +862,49 @@ export class InkPagesSettingTab extends PluginSettingTab {
 			},
 			{
 				name: "Include ink in PDF export (this device)",
-				desc: "Draw the ink in Obsidian's \"Export to PDF\". The one-off commands \"Export to PDF with ink\" / \"without ink\" leave this setting unchanged.",
+				desc: "Draw ink in Obsidian's \"Export to PDF\". One-off export actions in the toolbar leave this toggle unchanged.",
 				control: { type: "toggle", key: "includeInkInPdf" },
 			},
 			{
-				name: "Page boundary guides (A4 / A3)",
-				desc: "Shows dashed sheet limits (right edge and page breaks) matching PDF export dimensions so drawings stay cleanly on each page.",
+				name: "Page boundary guides",
+				desc: "Shows subtle sheet limits (margins and page breaks) matching PDF export dimensions so drawings stay cleanly on each page.",
 				control: { type: "dropdown", key: "pageGuide", options: pageGuideOptions },
 			},
 			{
+				name: "Paper template (this device)",
+				desc: "Calibrated 5 mm dot/square grid or 7 mm ruled lines inside your sheet bounds.",
+				control: { type: "dropdown", key: "paperTemplate", options: paperTemplateOptions },
+			},
+			{
+				name: "Include paper template in PDF (this device)",
+				desc: "Render the selected dot, grid, or ruled template onto exported PDF pages.",
+				visible: () => this.plugin.getSettings().paperTemplate !== "none",
+				control: { type: "toggle", key: "includePaperInPdf" },
+			},
+			{
 				name: "Tap empty space to type (this device)",
-				desc: "Tapping open space inserts temporary line/space padding so you can start typing at that spot; unused padding is removed automatically if you move away or draw without typing.",
+				desc: "Tapping open space inserts temporary padding so you can start typing there; unused padding is removed automatically.",
 				control: { type: "toggle", key: "tapToType" },
 			},
 			{
 				name: "Default export style",
-				desc: `Themed: the PDF looks like the note in Obsidian (theme, snippets). Document: a plain document look (white page, black text, 12 pt, plain headings), handy for handing in work. Used by Obsidian's own export and "Export PDF with / without ink"; the ⋯ menu also offers the other style ("${styleExportLabel("document")}" / "${styleExportLabel("themed")}") for one export.`,
+				desc: `Themed matches your Obsidian theme. Document uses a plain white word-processor look (12 pt). The ⋯ menu also offers "${styleExportLabel("document")}" / "${styleExportLabel("themed")}" for one export.`,
 				control: { type: "dropdown", key: "defaultExportStyle", options: { themed: "Themed", document: "Document" } },
 			},
 			{
 				name: "Document style font",
-				desc: "Font of the document-style PDF export (12 pt). Serif: Times New Roman (or Times, Georgia). Sans: Calibri (or Aptos, Carlito, Arial).",
+				desc: "Font of the document-style PDF export (12 pt).",
 				control: { type: "dropdown", key: "docExportFont", options: { serif: "Serif (Times New Roman)", sans: "Sans (Calibri)" } },
 			},
 			{
 				name: "Mouse draws (this device)",
-				desc: "Draw with the primary mouse button (shows the full drawing toolbar). Off: the mouse reads, and the Select tool rearranges ink. Pens always draw; fingers always scroll.",
+				desc: "Draw with the primary mouse button. Off: the mouse reads, and the Select tool rearranges ink. Pens always draw; fingers always scroll.",
 				visible: !Platform.isMobile,
 				control: { type: "toggle", key: "mouseDraws" },
 			},
 			{
 				name: "Pen on this device",
-				desc: "Show the full drawing toolbar (tools, colors) for a pen such as a Surface Pen, even when the mouse doesn't draw. Turns on by itself the first time a pen touches a note. Off: the slim toolbar with the mouse Select tool.",
+				desc: "Show the full drawing toolbar for a pen even when the mouse doesn't draw. Turns on automatically on first pen contact.",
 				visible: !Platform.isMobile,
 				control: { type: "toggle", key: "penDevice" },
 			},
@@ -878,7 +914,7 @@ export class InkPagesSettingTab extends PluginSettingTab {
 				items: [
 					{
 						name: "Pen feel",
-						desc: "Ballpoint: constant width. Fountain pen: pressure and speed vary the width, soft tapered ends. Pencil: soft graphite shading with tilt. Marker: bold smooth felt-tip. Calligraphy: expressive high-contrast ribbon. Dashed is always ballpoint.",
+						desc: "Ballpoint: constant width. Fountain pen: pressure and velocity taper. Pencil: textured graphite shading. Marker: translucent felt-tip. Calligraphy: directional broad nib.",
 						control: {
 							type: "dropdown",
 							key: "penFeel",
@@ -893,12 +929,12 @@ export class InkPagesSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Tilt shading",
-						desc: "Tilting the Apple Pencil widens strokes for shading (works with Ballpoint, Fountain pen, Pencil, and Highlighter).",
+						desc: "Tilting the stylus widens strokes for shading (works with Ballpoint, Fountain pen, Pencil, Calligraphy, Marker, and Highlighter).",
 						control: { type: "toggle", key: "tiltShading" },
 					},
 					{
 						name: "Smoothing",
-						desc: "Filters pen jitter and pixel steps while you write (strong when slow, almost no lag when fast). Lines are always drawn as smooth curves. Shapes are never smoothed.",
+						desc: "Filters jitter while you write without delaying the pen tip. Snapped shapes keep crisp geometry.",
 						control: {
 							type: "dropdown",
 							key: "smoothing",
@@ -907,17 +943,17 @@ export class InkPagesSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Thin width (px)",
-						desc: `Default ${DEFAULT_PEN_WIDTHS.thin}. Applies to new strokes.`,
+						desc: `Default ${DEFAULT_PEN_WIDTHS.thin}. Also adjustable live from the Pen toolbar popover.`,
 						control: { type: "number", key: "penWidths.thin", min: 0.5, step: 0.1 },
 					},
 					{
 						name: "Dashed width (px)",
-						desc: `Default ${DEFAULT_PEN_WIDTHS.dashed}. Applies to new strokes.`,
+						desc: `Default ${DEFAULT_PEN_WIDTHS.dashed}. Also adjustable live from the Pen toolbar popover.`,
 						control: { type: "number", key: "penWidths.dashed", min: 0.5, step: 0.1 },
 					},
 					{
 						name: "Thick width (px)",
-						desc: `Default ${DEFAULT_PEN_WIDTHS.thick}. Applies to new strokes.`,
+						desc: `Default ${DEFAULT_PEN_WIDTHS.thick}. Also adjustable live from the Pen toolbar popover.`,
 						control: { type: "number", key: "penWidths.thick", min: 0.5, step: 0.1 },
 					},
 				],
@@ -928,27 +964,34 @@ export class InkPagesSettingTab extends PluginSettingTab {
 				items: [
 					{
 						name: "Snap to shape",
-						desc: "Draw a line, arrow, rectangle, triangle, polygon or ellipse and keep the pen still: it snaps to a clean shape. Keep the pen down to adjust it.",
+						desc: "Draw a shape and hold the pen still to snap cleanly. Keep the pen down to adjust size or angle.",
 						control: { type: "toggle", key: "shapeSnap" },
 					},
 					{
 						name: "Hold delay (ms)",
-						desc: `How long the pen must stay still before snapping. Default ${DEFAULT_HOLD_MS} (${HOLD_MS_MIN}–${HOLD_MS_MAX}).`,
+						desc: `How long the pen stays still before snapping. Default ${DEFAULT_HOLD_MS} (${HOLD_MS_MIN}–${HOLD_MS_MAX}).`,
+						visible: () => this.plugin.getSettings().shapeSnap,
 						control: { type: "number", key: "shapeHoldMs", min: HOLD_MS_MIN, max: HOLD_MS_MAX, step: 50 },
 					},
 					{
+						name: "Scribble to erase",
+						desc: "Scribble quickly back and forth over strokes to erase them without leaving marks.",
+						control: { type: "toggle", key: "scribbleErase" },
+					},
+					{
 						name: "Double-tap with the Pencil tip",
-						desc: "Tap the screen twice quickly with the Pencil tip to run the double-tap action below. Taps leave no dots, and taps beside recent handwriting are ignored.",
+						desc: "Tap twice quickly with the Pencil tip to trigger the action below. Taps beside recent handwriting are ignored.",
 						control: { type: "toggle", key: "doubleTapEraser" },
 					},
 					{
 						name: "Double-tap action",
-						desc: "Action triggered by Pencil tip double-tap (and bridged barrel double-tap if provided by the host).",
+						desc: "Action triggered by Pencil tip double-tap.",
+						visible: () => this.plugin.getSettings().doubleTapEraser,
 						control: { type: "dropdown", key: "doubleTapAction", options: doubleTapOptions },
 					},
 					{
 						name: "Apple Pencil Pro squeeze action",
-						desc: "Action when a squeeze event is forwarded to the WebView. Important: Apple's iPadOS WKWebView never exposes native hardware barrel Squeeze or barrel Double-tap (UIPencilInteraction) to Obsidian JS plugins; use screen tip double-tap, toolbar buttons, or commands instead.",
+						desc: "Action when a squeeze gesture is forwarded by a compatible host bridge. On iPad without a bridge, use tip double-tap or toolbar buttons.",
 						control: { type: "dropdown", key: "squeezeAction", options: squeezeOptions },
 					},
 				],
@@ -959,7 +1002,7 @@ export class InkPagesSettingTab extends PluginSettingTab {
 				items: [
 					{
 						name: "Gemini API key (this device)",
-						desc: "Note on Google AI Pro subscriptions: Google does not allow third-party apps to sign in directly to consumer plans (gemini.google.com). With a free Google AI Studio API key (aistudio.google.com/apikey), both the in-app AI assistant and handwritten formula recognition work directly inside Obsidian. Otherwise you can always use \"Open Gemini (Google AI Pro)\" from the AI assistant.",
+						desc: "Optional Google AI Studio API key (aistudio.google.com/apikey) for direct in-app replies and Gemini Vision LaTeX. Without a key, use the Gemini web handoff or sidebar.",
 						render: (setting) => {
 							setting
 								.addText((t) => {
@@ -977,7 +1020,7 @@ export class InkPagesSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Gemini model",
-						desc: "Model for the in-app AI assistant.",
+						desc: "Model for the in-app Gemini AI assistant.",
 						control: { type: "dropdown", key: "geminiModel", options: geminiModelOptions },
 					},
 				],
@@ -988,12 +1031,12 @@ export class InkPagesSettingTab extends PluginSettingTab {
 				items: [
 					{
 						name: "Formula mode (auto LaTeX)",
-						desc: "When enabled (or via the fx button on the toolbar), pausing after writing a math equation converts it into LaTeX ($...$ / $$...$$) at that spot in the note.",
+						desc: "When enabled (or via the fx button), pausing after writing an equation converts it into LaTeX ($...$ / $$...$$).",
 						control: { type: "toggle", key: "mathMode" },
 					},
 					{
 						name: "Auto-convert pause (ms)",
-						desc: `How long after the last stroke Formula mode waits before converting (${MATH_AUTO_DELAY_MIN}–${MATH_AUTO_DELAY_MAX} ms, default ${DEFAULT_MATH_AUTO_DELAY_MS}).`,
+						desc: `Delay after the last stroke before converting (${MATH_AUTO_DELAY_MIN}–${MATH_AUTO_DELAY_MAX} ms, default ${DEFAULT_MATH_AUTO_DELAY_MS}).`,
 						control: { type: "number", key: "mathAutoDelayMs", min: MATH_AUTO_DELAY_MIN, max: MATH_AUTO_DELAY_MAX, step: 100 },
 					},
 					{
@@ -1023,7 +1066,8 @@ export class InkPagesSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Vision API key (this device)",
-						desc: "Stored locally on this device only (never synced to your vault). Optional, only used when Gemini or OpenAI is selected.",
+						desc: "Stored locally on this device only (never synced to your vault).",
+						visible: () => this.plugin.getSettings().mathProvider !== "offline",
 						render: (setting) => {
 							setting.addText((t) => {
 								t.inputEl.type = "password";
@@ -1032,11 +1076,6 @@ export class InkPagesSettingTab extends PluginSettingTab {
 								t.onChange((v) => this.plugin.updateSettings({ mathApiKey: v }));
 							});
 						},
-					},
-					{
-						name: "Scribble to erase",
-						desc: "Scribble quickly back and forth over strokes to erase them. Conservative: only strokes the scribble covers almost completely are erased — outlines around shading and lines running through (graph axes) are kept. If nothing qualifies, the scribble stays as ink.",
-						control: { type: "toggle", key: "scribbleErase" },
 					},
 				],
 			},
@@ -1056,6 +1095,7 @@ export class InkPagesSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Precise eraser size",
+						visible: () => this.plugin.getSettings().eraserMode === "precise",
 						control: { type: "dropdown", key: "eraserSize", options: { s: "Small", m: "Medium", l: "Large" } },
 					},
 					{

@@ -20,13 +20,16 @@
 import { EditorView, PluginValue, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import type { Extension, Text } from "@codemirror/state";
 import { Platform, editorInfoField } from "obsidian";
-import { InkFile, PenStyle, Point, Stroke, Tool, hashLine, isEmptyInk, newId, resolveAnchor } from "./model";
+import { InkFile, PenStyle, Point, Stroke, Tool, hashLine, isEmptyInk, newId, penStyleOf, resolveAnchor } from "./model";
 import { BBox, bbox, dashArray, hitTestStrokeSegment, isCenterline, isDashed, strokeToPath } from "./geometry";
 import type { AssistantLaunchOptions } from "./aiAssistant";
 import { computedStyleOf, docOf, isDomElement, isDomNode, svgEl, winOf } from "./dom";
 import { FormulaBarController } from "./formulaBarView";
 import { GeometryGuideController } from "./geometryGuideView";
+import { CanvasHudController } from "./hudView";
+import { GRAPHITE_FILTER_ID, meanPressure, strokePaintSpec } from "./inkStyle";
 import { SelectionMenuController } from "./menuView";
+import { pageGuideMetrics } from "./pageGuides";
 import { PageGuidesController } from "./pageGuidesView";
 import { TapToTypeController } from "./tapToTypeView";
 import { ZoomController } from "./zoomView";
@@ -44,6 +47,7 @@ import type { InkListener, InkStore } from "./store";
 import {
 	ActiveTool,
 	ERASER_RADII,
+	HIGHLIGHTER_WIDTHS,
 	PencilSettings,
 	STROKE_ERASER_RADIUS,
 	erasable,
@@ -52,12 +56,13 @@ import {
 } from "./settings";
 import { erasePieces } from "./erase";
 import { straightLine } from "./highlight";
-import { TiltSample, isPenEraser, pointerTilt, resampleTilts, tiltWidthMultiplier, toolForPress } from "./penInput";
+import { PressureSmoother, TiltSample, isPenEraser, pointerTilt, resampleTilts, tiltWidthMultiplier, toolForPress } from "./penInput";
 import type { PencilGestureAction } from "./pencilGestures";
 import { DrawShape, ShapeSpec, XY, adjustShape, draggedShape, recognizeShape, shapeToPoints } from "./shapes";
 import {
 	CompassDrag,
 	GuideEdge,
+	PX_PER_CM,
 	compassShape,
 	moveCompass,
 	nearestGuideEdge,
@@ -77,11 +82,16 @@ import {
 } from "./gestures";
 import {
 	IDENTITY,
-	SelectionHit,
+	ProSelectionHit,
+	SelectionCorner,
 	SelectionTransform,
+	cornerPoint,
+	handleRotation,
 	handleScale,
-	hitSelection,
+	hitSelectionPro,
 	isIdentity,
+	oppositeCorner,
+	rotateHandlePoint,
 	scaledSize,
 	selectInLasso,
 	svgTransform,
@@ -148,13 +158,19 @@ const SUPPRESS_MS = 600;
 const HOLD_TOLERANCE = 4;
 /** Scribble preview (fading candidates) is recomputed at most this often (ms). */
 const SCRIBBLE_PREVIEW_MS = 120;
-/** Selection box padding, resize-handle hit radius and duplicate offset (px). */
+/** Selection box padding, resize-handle hit radius, rotation stem length, and duplicate offset (px). */
 const SEL_PAD = 6;
 const HANDLE_HIT = 18;
+const ROT_STEM_LEN = 26;
 const DUPLICATE_OFFSET = 16;
 /** A finger tap (for "tap outside → deselect"): max duration (ms) and movement (px). */
 const FINGER_TAP_MS = 300;
 const FINGER_TAP_MOVE = 10;
+/** Multi-finger undo/redo tap thresholds. */
+const MULTI_TAP_MS = 240;
+const MULTI_TAP_MOVE = 10;
+/** Palm-rejection pinch cooldown after pen lift (ms). */
+const PEN_PINCH_COOLDOWN_MS = 350;
 /** A press on the selection that moves less than this (px) is a tap: it toggles the menu. */
 const SEL_TAP_MOVE = 6;
 /** Lasso long-press (pen still) that offers Paste: duration (ms) and max movement (px). */
@@ -162,6 +178,50 @@ const LONG_PRESS_MS = 500;
 const LONG_PRESS_MOVE = 6;
 /** Pixels per CSS px of the PNG put on the system clipboard by Copy/Cut. */
 const CLIPBOARD_PNG_SCALE = 2;
+
+const SHAPE_LABELS: Readonly<Record<ShapeSpec["kind"], string>> = {
+	line: "Line",
+	arrow: "Arrow",
+	rectangle: "Rectangle",
+	triangle: "Triangle",
+	polygon: "Polygon",
+	ellipse: "Ellipse",
+	circle: "Circle",
+	polyline: "Shape",
+	arc: "Arc",
+	parabola: "Parabola",
+	curve: "Curve",
+};
+
+function shapeLabel(spec: ShapeSpec): string {
+	if (spec.kind === "polyline" && spec.rightAngle) return "Right angle";
+	return SHAPE_LABELS[spec.kind] ?? "Shape";
+}
+
+function ensureGraphiteFilter(svg: SVGSVGElement, doc: Document): void {
+	if (typeof doc.createElementNS !== "function") return;
+	const defs = svgEl(doc, "defs");
+	const filter = svgEl(doc, "filter", "");
+	filter.setAttribute("id", GRAPHITE_FILTER_ID);
+	filter.setAttribute("x", "-8%");
+	filter.setAttribute("y", "-8%");
+	filter.setAttribute("width", "116%");
+	filter.setAttribute("height", "116%");
+	const turb = svgEl(doc, "feTurbulence");
+	turb.setAttribute("type", "fractalNoise");
+	turb.setAttribute("baseFrequency", "0.9");
+	turb.setAttribute("numOctaves", "2");
+	turb.setAttribute("result", "noise");
+	const disp = svgEl(doc, "feDisplacementMap");
+	disp.setAttribute("in", "SourceGraphic");
+	disp.setAttribute("in2", "noise");
+	disp.setAttribute("scale", "1.35");
+	disp.setAttribute("xChannelSelector", "R");
+	disp.setAttribute("yChannelSelector", "G");
+	filter.append(turb, disp);
+	defs.appendChild(filter);
+	svg.appendChild(defs);
+}
 
 /**
  * Resolve a stroke color to a CSS paint value for the screen. [Stage L] Theme-adaptive (inkColor.ts):
@@ -177,17 +237,28 @@ interface CachedShape {
 	/** Local-space bbox, padded by the stroke width. */
 	box: BBox;
 }
+
+interface CachedTransform {
+	rect: DOMRect;
+	sx: number;
+	sy: number;
+}
+
 /**
  * Paint an ink path element: ballpoint/dashed pens are stroked centerlines, everything else is a
  * filled outline. `color` is a stroke color value ("ink" or CSS).
  */
-function paint(el: SVGPathElement, s: Pick<Stroke, "tool" | "style" | "size" | "color" | "tilts">): void {
+function paint(el: SVGPathElement, s: Pick<Stroke, "tool" | "style" | "size" | "color" | "tilts"> & { points?: readonly Point[] }): void {
 	const color = cssColor(s.color, s.tool);
 	const centerline = isCenterline(s);
+	const spec = strokePaintSpec(s.tool, penStyleOf(s), s.points ? meanPressure(s.points) : undefined);
 	el.setCssProps({ fill: centerline ? "none" : color, stroke: centerline ? color : "" });
-	if (s.tool === "pen" && s.style === "pencil") el.setAttribute("opacity", "0.78");
-	else if (s.tool === "pen" && s.style === "marker") el.setAttribute("opacity", "0.88");
+	if (spec.opacity < 1) el.setAttribute("opacity", String(spec.opacity));
 	else el.removeAttribute?.("opacity");
+	if (spec.multiplyLight) el.setAttribute("data-multiply", "1");
+	else el.removeAttribute?.("data-multiply");
+	if (spec.graphiteFilter && s.points && s.points.length > 0) el.setAttribute("filter", `url(#${GRAPHITE_FILTER_ID})`);
+	else el.removeAttribute?.("filter");
 	if (centerline) {
 		el.setAttribute("stroke-width", String(s.size));
 		el.setAttribute("stroke-linecap", "round");
@@ -313,6 +384,19 @@ interface DrawInput extends TapTrack {
 	hasTilt: boolean;
 	lastPressure: number;
 	lastTilt: number;
+	/** Pressure EMA smoother and locked pressure-simulation state. */
+	pressureSmoother: PressureSmoother;
+	hasRealPressure: boolean;
+	/** Ephemeral predicted tip points from `getPredictedEvents()` (never committed). */
+	predictedTip: SPoint[];
+	/** Raw freehand points captured right before draw-and-hold shape snapping (for Undo-Snap). */
+	preSnapPoints?: Point[];
+	/** Throttling state for live highlighter text-snap. */
+	lastTextHlCheck: number;
+	lastTextHlPos: XY | null;
+	lastTextHlPath: string | null;
+	/** Visual hold ring timer before snap triggers. */
+	holdVisualTimer: number | null;
 }
 
 interface EraseInput extends TapTrack {
@@ -336,6 +420,7 @@ interface PreciseErase {
 	radius: number;
 	pieces: Map<Stroke, Point[][]>;
 	els: Map<Stroke, SVGPathElement[]>;
+	dirty: Set<Stroke>;
 }
 
 interface LassoInput extends TapTrack {
@@ -356,12 +441,14 @@ interface LassoInput extends TapTrack {
 interface DragInput {
 	kind: "drag";
 	pointerId: number;
-	mode: "move" | "scale";
+	mode: "move" | "scale" | "rotate";
+	corner?: SelectionCorner;
 	start: XY;
 	cur: XY;
-	/** Fixed top-left corner (scale origin) and the handle position at grab time. */
+	/** Fixed corner (scale) or center (rotate) and handle position at grab time. */
 	origin: XY;
 	handle: XY;
+	rotDeg?: number;
 	/** Largest distance from `start` so far (a tap toggles the menu instead of moving). */
 	maxMove: number;
 }
@@ -418,7 +505,13 @@ export class InkView implements PluginValue {
 	/** Lasso loop and selection box (above the ink). */
 	private readonly gUi: SVGGElement;
 	private readonly selRect: SVGRectElement;
-	private readonly selHandle: SVGCircleElement;
+	private readonly selCorners: Record<SelectionCorner, SVGCircleElement>;
+	private readonly selRotStem: SVGLineElement;
+	private readonly selRotHandle: SVGCircleElement;
+	private readonly selRotBadge: SVGTextElement;
+	private readonly holdRing: SVGCircleElement;
+	private readonly hoverReticle: SVGCircleElement;
+	private readonly snapNodes: SVGGElement;
 	private geo: Geometry | null = null;
 
 	/** Extracted focused controllers. */
@@ -428,6 +521,7 @@ export class InkView implements PluginValue {
 	private readonly formulaBar: FormulaBarController;
 	private readonly tapToType: TapToTypeController;
 	private readonly selMenu: SelectionMenuController;
+	private readonly hud: CanvasHudController;
 
 	/** Currently rendered strokes → element, the line top and the transform applied. */
 	private readonly rendered = new Map<Stroke, { el: SVGPathElement; top: number; x: number; tf: string }>();
@@ -439,9 +533,15 @@ export class InkView implements PluginValue {
 	private faded: SVGPathElement[] = [];
 
 	private active: ActiveInput | null = null;
+	private strokeTransform: CachedTransform | null = null;
 	private raf = 0;
 	private suppressUntil = 0;
+	private lastPenUpAt = -Infinity;
+	private writeDimTimer = 0;
+	private penNearTimer = 0;
 	private pendingTap: PendingTap | null = null;
+	/** Multi-finger tap tracking for 2-finger Undo / 3-finger Redo. */
+	private multiTouch: { count: 2 | 3; downAt: number; starts: Map<number, XY>; maxMove: number } | null = null;
 	/** Ink finished recently (overlay bbox + time): taps near it are handwriting, not a double tap. */
 	private recentInk: RecentInk[] = [];
 	/** Eraser position while erasing. */
@@ -469,6 +569,7 @@ export class InkView implements PluginValue {
 		const doc = docOf(view);
 		this.svg = svgEl(doc, "svg", "ink-pages-overlay");
 		this.svg.setAttribute("aria-hidden", "true");
+		ensureGraphiteFilter(this.svg, doc);
 		this.gHl = svgEl(doc, "g", "pl-hl");
 		this.gHlLive = svgEl(doc, "g", "pl-hl pl-live");
 		this.gPen = svgEl(doc, "g", "pl-pen");
@@ -477,14 +578,46 @@ export class InkView implements PluginValue {
 		this.charA = new CharAnchors(view); // [Stage H]
 		this.gUi = svgEl(doc, "g", "pl-ui");
 		this.selRect = svgEl(doc, "rect", "pl-sel-box");
-		this.selHandle = svgEl(doc, "circle", "pl-sel-handle");
-		this.selHandle.setAttribute("r", "7");
 		this.selRect.classList.add("pl-hidden");
-		this.selHandle.classList.add("pl-hidden");
+		const mkCorner = () => {
+			const c = svgEl(doc, "circle", "pl-sel-handle");
+			c.setAttribute("r", "6");
+			c.classList.add("pl-hidden");
+			return c;
+		};
+		this.selCorners = {
+			nw: mkCorner(),
+			ne: mkCorner(),
+			sw: mkCorner(),
+			se: mkCorner(),
+		};
+		this.selRotStem = svgEl(doc, "line", "pl-sel-rot-stem pl-hidden");
+		this.selRotHandle = svgEl(doc, "circle", "pl-sel-handle pl-sel-rot-handle pl-hidden");
+		this.selRotHandle.setAttribute("r", "6.5");
+		this.selRotBadge = svgEl(doc, "text", "pl-sel-rot-badge pl-hidden");
+		this.selRotBadge.setAttribute("text-anchor", "middle");
+		this.holdRing = svgEl(doc, "circle", "pl-hold-ring pl-hidden");
+		this.holdRing.setAttribute("r", "11");
+		this.hoverReticle = svgEl(doc, "circle", "pl-hover-reticle pl-hidden");
+		this.snapNodes = svgEl(doc, "g", "pl-snap-nodes pl-hidden");
 		this.eraserCursor = svgEl(doc, "circle", "pl-eraser-cursor");
 		this.eraserCursor.classList.add("pl-hidden");
-		this.gUi.append(this.selRect, this.selHandle, this.eraserCursor);
+		this.gUi.append(
+			this.selRect,
+			this.selRotStem,
+			this.selCorners.nw,
+			this.selCorners.ne,
+			this.selCorners.sw,
+			this.selCorners.se,
+			this.selRotHandle,
+			this.selRotBadge,
+			this.snapNodes,
+			this.holdRing,
+			this.hoverReticle,
+			this.eraserCursor,
+		);
 
+		this.hud = new CanvasHudController(view);
 		this.pageGuides = new PageGuidesController(view);
 		this.geometryGuides = new GeometryGuideController(view, {
 			getSettings: () => this.host.getSettings(),
@@ -553,11 +686,14 @@ export class InkView implements PluginValue {
 		this.zoomCtrl = new ZoomController(view, this.svg, {
 			getOverlayGeo: () => this.geo,
 			onZoomApplied: () => {
+				this.strokeTransform = null;
 				this.applyGeometry(this.readGeometry(this.view));
 				this.renderSelection();
 			},
 			onZoomNeedsRender: () => this.scheduleRender(),
 			hasPageGuide: () => this.host.getSettings().pageGuide !== "off",
+			getSheetWidth: () => pageGuideMetrics(this.host.getSettings().pageGuide)?.paperWidth ?? this.geo?.width ?? null,
+			canStartPinch: (t1, t2) => this.canStartPinch(t1, t2),
 		});
 		this.zoomCtrl.mountOverlay();
 
@@ -651,6 +787,9 @@ export class InkView implements PluginValue {
 		this.pageGuides.destroy();
 		this.tapToType.destroy();
 		this.selMenu.destroy();
+		this.hud.destroy();
+		this.setWritingDim(false, true);
+		if (this.penNearTimer) win.clearTimeout(this.penNearTimer);
 		if (this.raf) win.cancelAnimationFrame(this.raf);
 		if (this.switchTimer !== null) win.clearTimeout(this.switchTimer);
 		this.cancelActive();
@@ -667,6 +806,7 @@ export class InkView implements PluginValue {
 		const s = this.host.getSettings();
 		this.view.scrollDOM.classList.toggle("pl-mouse-draws", s.mouseDraws);
 		this.svg.classList.toggle("pl-hidden", !s.inkVisible);
+		if (!s.inkVisible) this.hideHoverReticle();
 		// [Stage F] Select tool active: no text cursor / selection under the mouse (CSS).
 		const desk = this.host.deskSelect() !== null && s.inkVisible;
 		this.view.scrollDOM.classList.toggle("pl-desk-select", desk);
@@ -1071,12 +1211,13 @@ export class InkView implements PluginValue {
 	private render(geo: Geometry): void {
 		if (this.destroyed) return;
 		this.applyGeometry(geo);
-		this.pageGuides.render(this.host.getSettings().pageGuide, geo, this.effectiveScaleX());
+		const settings = this.host.getSettings();
+		this.pageGuides.render(settings.pageGuide, geo, this.effectiveScaleX(), settings.paperTemplate);
 		for (const el of this.pendingLive) el.remove();
 		this.pendingLive = [];
 
 		const ink = this.path ? this.store.get(this.path) : undefined;
-		if (!ink || !this.host.getSettings().inkVisible) {
+		if (!ink || !settings.inkVisible) {
 			if (this.rendered.size) {
 				this.rendered.clear();
 				this.renderedHl = [];
@@ -1141,13 +1282,21 @@ export class InkView implements PluginValue {
 				r.el.setAttribute("transform", tf);
 			}
 		}
-		// Z-order: rebuild a group only when its ordered contents changed.
+		// Z-order: fast-path single append at the end; otherwise rebuild only when order changed.
 		if (!sameList(hl, this.renderedHl)) {
-			this.gHl.replaceChildren(...hl.map((s) => this.rendered.get(s)!.el));
+			if (isSingleAppend(this.renderedHl, hl)) {
+				this.gHl.appendChild(this.rendered.get(hl[hl.length - 1])!.el);
+			} else {
+				this.gHl.replaceChildren(...hl.map((s) => this.rendered.get(s)!.el));
+			}
 			this.renderedHl = hl;
 		}
 		if (!sameList(pen, this.renderedPen)) {
-			this.gPen.replaceChildren(...pen.map((s) => this.rendered.get(s)!.el));
+			if (isSingleAppend(this.renderedPen, pen)) {
+				this.gPen.appendChild(this.rendered.get(pen[pen.length - 1])!.el);
+			} else {
+				this.gPen.replaceChildren(...pen.map((s) => this.rendered.get(s)!.el));
+			}
 			this.renderedPen = pen;
 		}
 		this.renderSelection();
@@ -1162,11 +1311,12 @@ export class InkView implements PluginValue {
 		return e.pointerType === "mouse" && e.button === 0 && this.host.getSettings().mouseDraws;
 	}
 
-	/** Events on the context menu, math bar, zoom badge, or ruler/guide controls are left to their own handlers. */
+	/** Events on the context menu, math bar, zoom badge, HUD pill, or ruler/guide controls are left to their own handlers. */
 	private isUiTarget(target: EventTarget | null, pointerType?: string): boolean {
 		if (this.geometryGuides.isUiTarget(target, pointerType)) return true;
 		if (this.selMenu.isUiTarget(target)) return true;
 		if (this.formulaBar.isUiTarget(target)) return true;
+		if (this.hud.isUiTarget(target)) return true;
 		if (isDomNode(target, docOf(this.view)) && this.zoomCtrl.isBadgeTarget(target)) return true;
 		return false;
 	}
@@ -1195,6 +1345,11 @@ export class InkView implements PluginValue {
 		this.zoomCtrl.resetZoom();
 	}
 
+	fitPage(): void {
+		this.zoomCtrl.fitPage();
+		this.hud.show({ icon: "maximize-2", label: `Fit page · ${Math.round(this.zoomCtrl.getZoom() * 100)}%` });
+	}
+
 	setZoom(nextZoom: number, focalClient?: { x?: number; y?: number }, prevFocalClient?: { x?: number; y?: number }): void {
 		this.zoomCtrl.setZoom(nextZoom, focalClient, prevFocalClient);
 	}
@@ -1204,8 +1359,23 @@ export class InkView implements PluginValue {
 	};
 
 	private readonly onScroll = (): void => {
+		this.strokeTransform = null;
 		this.formulaBar.onScroll();
 	};
+
+	private captureTransform(): CachedTransform {
+		return {
+			rect: this.svg.getBoundingClientRect(),
+			sx: this.effectiveScaleX(),
+			sy: this.effectiveScaleY(),
+		};
+	}
+
+	/** Client coordinates → overlay coordinates using a cached stroke transform. */
+	private toOverlayFast(clientX: number, clientY: number, pressure: number, t: CachedTransform): Point {
+		const p = pressure > 0 ? pressure : 0.5;
+		return [(clientX - t.rect.left) / t.sx, (clientY - t.rect.top) / t.sy, Math.min(p, 1)];
+	}
 
 	/** Client coordinates → overlay coordinates. */
 	private clientToOverlay(clientX: number, clientY: number, rect: DOMRect): XY {
@@ -1232,8 +1402,11 @@ export class InkView implements PluginValue {
 			if (t.touchType === "stylus") stylus = true;
 			else if (typeof t.clientX === "number" && typeof t.clientY === "number") direct.push({ x: t.clientX, y: t.clientY });
 		}
-		if (this.isUiTarget(e.target, stylus ? "pen" : "touch")) return;
+		// Never let stylus touch events trigger iPadOS Scribble over ruler/guide controls.
+		const uiHit = this.isUiTarget(e.target, stylus ? "pen" : "touch");
+		if (uiHit && !(stylus && this.geometryGuides.isUiTarget(e.target, "pen"))) return;
 		if (stylus) {
+			this.multiTouch = null;
 			this.zoomCtrl.resetPinch();
 			// Blocks scrolling, selection/caret moves, compat mouse events and iPadOS Scribble.
 			if (e.cancelable) e.preventDefault();
@@ -1246,12 +1419,16 @@ export class InkView implements PluginValue {
 			e.preventDefault();
 			return;
 		}
-		// Two-finger pinch-to-zoom + focal-point pan directly on the note page.
+		// Track strict 2-finger tap (Undo) / 3-finger tap (Redo) on the canvas when idle.
 		if (!this.active && !this.geometryGuides.isManipulating()) {
+			this.trackMultiFingerTap(e);
 			if (this.zoomCtrl.handleTouchPinch(e, direct)) {
+				this.multiTouch = null;
 				this.tapToType.clearNavTap();
 				return;
 			}
+		} else {
+			this.multiTouch = null;
 		}
 		if (e.type === "touchstart" && this.selection && e.cancelable && e.touches.length === 1) {
 			// A finger starting on the selection drags it instead of scrolling.
@@ -1260,6 +1437,77 @@ export class InkView implements PluginValue {
 			if (this.hitSel(x, y)) e.preventDefault();
 		}
 	};
+
+	private trackMultiFingerTap(e: TouchEvent): void {
+		const now = performance.now();
+		if (e.type === "touchcancel") {
+			this.multiTouch = null;
+			return;
+		}
+		if (e.type === "touchstart") {
+			const count = e.touches.length;
+			if (count === 2 || count === 3) {
+				if (now - this.lastPenUpAt < PEN_PINCH_COOLDOWN_MS) return;
+				const starts = new Map<number, XY>();
+				for (let i = 0; i < e.touches.length; i++) {
+					const t = e.touches[i];
+					const r = t as Touch & { radiusX?: number; radiusY?: number };
+					if ((r.radiusX && r.radiusX > 28) || (r.radiusY && r.radiusY > 28)) {
+						this.multiTouch = null;
+						return;
+					}
+					starts.set(t.identifier, [t.clientX, t.clientY]);
+				}
+				this.multiTouch = { count, downAt: now, starts, maxMove: 0 };
+			} else if (count > 3) {
+				this.multiTouch = null;
+			}
+			return;
+		}
+		const mt = this.multiTouch;
+		if (!mt) return;
+		if (e.type === "touchmove") {
+			for (let i = 0; i < e.touches.length; i++) {
+				const t = e.touches[i];
+				const st = mt.starts.get(t.identifier);
+				if (st) mt.maxMove = Math.max(mt.maxMove, Math.hypot(t.clientX - st[0], t.clientY - st[1]));
+			}
+			if (mt.maxMove >= MULTI_TAP_MOVE || now - mt.downAt > MULTI_TAP_MS) this.multiTouch = null;
+			return;
+		}
+		if (e.type === "touchend") {
+			for (let i = 0; i < e.changedTouches.length; i++) {
+				const t = e.changedTouches[i];
+				const st = mt.starts.get(t.identifier);
+				if (st) mt.maxMove = Math.max(mt.maxMove, Math.hypot(t.clientX - st[0], t.clientY - st[1]));
+			}
+			if (e.touches.length === 0) {
+				this.multiTouch = null;
+				if (mt.maxMove < MULTI_TAP_MOVE && now - mt.downAt <= MULTI_TAP_MS && this.path) {
+					if (mt.count === 2 && this.store.canUndo(this.path)) {
+						this.store.undo(this.path);
+						this.hud.show({ icon: "undo-2", label: "Undo" });
+					} else if (mt.count === 3 && this.store.canRedo(this.path)) {
+						this.store.redo(this.path);
+						this.hud.show({ icon: "redo-2", label: "Redo" });
+					}
+				}
+			}
+		}
+	}
+
+	private canStartPinch(t1: Touch, t2: Touch): boolean {
+		const now = performance.now();
+		const r1 = t1 as Touch & { radiusX?: number; radiusY?: number };
+		const r2 = t2 as Touch & { radiusX?: number; radiusY?: number };
+		if ((r1.radiusX && r1.radiusX > 28) || (r1.radiusY && r1.radiusY > 28)) return false;
+		if ((r2.radiusX && r2.radiusX > 28) || (r2.radiusY && r2.radiusY > 28)) return false;
+		if (now - this.lastPenUpAt < PEN_PINCH_COOLDOWN_MS) {
+			const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+			if (dist < 44) return false;
+		}
+		return true;
+	}
 
 	private readonly onCompatMouse = (e: Event): void => {
 		if (this.isUiTarget(e.target)) return;
@@ -1273,23 +1521,121 @@ export class InkView implements PluginValue {
 	 * Windows / Android: browsers pan the page on a pen drag unless `touch-action` forbids it, and
 	 * `touch-action` can't tell a pen from a finger. A hovering pen (Surface Pen, Wacom: pointermove
 	 * with no contact) therefore sets `touch-action: none` on the scroller (`.pl-pen-near`) before it
-	 * touches; a finger touch or the pen leaving clears it so fingers scroll again. Not on iOS, where
-	 * stylus touches are cancelled in `onTouch` and Pencil hover must not block finger scrolling.
+	 * touches; a finger touch, pen leaving, or brief hover idle clears it so fingers scroll cleanly.
+	 * Not on iOS, where stylus touches are cancelled in `onTouch` and Pencil hover must not block scrolling.
 	 */
 	private penNear = false;
 	private setPenNear(on: boolean): void {
+		const win = winOf(this.view);
+		if (this.penNearTimer) {
+			win.clearTimeout(this.penNearTimer);
+			this.penNearTimer = 0;
+		}
+		if (on && !Platform.isIosApp) {
+			this.penNearTimer = win.setTimeout(() => {
+				this.penNearTimer = 0;
+				if (!this.active) this.setPenNear(false);
+			}, 350);
+		}
 		if (on === this.penNear || Platform.isIosApp) return;
 		this.penNear = on;
 		this.view.scrollDOM.classList.toggle("pl-pen-near", on);
 	}
 
 	private readonly onPointerLeave = (e: PointerEvent): void => {
-		if (e.pointerType === "pen" && !this.active) this.setPenNear(false);
+		if (e.pointerType === "pen" && !this.active) {
+			this.setPenNear(false);
+			this.hideHoverReticle();
+			this.geometryGuides.setSnapPreview(false);
+		}
 	};
+
+	private setWritingDim(on: boolean, immediate = false): void {
+		const win = winOf(this.view);
+		if (this.writeDimTimer) {
+			win.clearTimeout(this.writeDimTimer);
+			this.writeDimTimer = 0;
+		}
+		const dom = this.view.dom as HTMLElement | undefined;
+		const leaf = dom && typeof dom.closest === "function" ? dom.closest(".workspace-leaf-content") : null;
+		const tb = leaf && "querySelector" in leaf ? leaf.querySelector(".ink-pages-toolbar") : null;
+		if (!tb) return;
+		if (on) {
+			tb.classList.add("is-writing");
+		} else if (immediate) {
+			tb.classList.remove("is-writing");
+		} else {
+			this.writeDimTimer = win.setTimeout(() => {
+				this.writeDimTimer = 0;
+				tb.classList.remove("is-writing");
+			}, 180);
+		}
+	}
+
+	private showHoverReticle(e: PointerEvent): void {
+		const settings = this.host.getSettings();
+		if (!settings.inkVisible || !this.path) {
+			this.hideHoverReticle();
+			return;
+		}
+		const [x, y] = this.clientToOverlay(e.clientX, e.clientY, this.svg.getBoundingClientRect());
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+		const tool = toolForPress(e, settings.tool);
+		const rEl = this.hoverReticle;
+		rEl.classList.remove("pl-hidden", "is-eraser", "is-highlighter", "is-lasso");
+		rEl.setAttribute("cx", String(x));
+		rEl.setAttribute("cy", String(y));
+		if (tool === "eraser") {
+			const rad = settings.eraserMode === "precise" ? ERASER_RADII[settings.eraserSize] : STROKE_ERASER_RADIUS;
+			rEl.setAttribute("r", String(rad));
+			rEl.classList.add("is-eraser");
+			rEl.setCssProps({ stroke: "", fill: "" });
+			this.geometryGuides.setSnapPreview(false);
+		} else if (tool === "highlighter") {
+			const hw = HIGHLIGHTER_WIDTHS[settings.highlighterWidth];
+			rEl.setAttribute("r", String(Math.max(4, hw * 0.45)));
+			rEl.classList.add("is-highlighter");
+			const hc = cssColor(settings.highlighterColor, "highlighter");
+			rEl.setCssProps({ stroke: hc, fill: hc });
+			this.geometryGuides.setSnapPreview(false);
+		} else if (tool === "lasso") {
+			rEl.setAttribute("r", "5");
+			rEl.classList.add("is-lasso");
+			rEl.setCssProps({ stroke: "", fill: "" });
+			this.geometryGuides.setSnapPreview(false);
+		} else {
+			const params = strokeParams(settings, "pen");
+			const tilt = settings.tiltShading ? pointerTilt(e) : 0;
+			const mult = tiltWidthMultiplier(tilt, params.style, "pen");
+			const rad = Math.max(2.2, params.size * 0.65 * mult);
+			rEl.setAttribute("r", String(rad));
+			const pc = cssColor(settings.penColor, "pen");
+			rEl.setCssProps({ stroke: pc, fill: pc });
+			// Check proximity to active geometry guides for immediate visual snap feedback.
+			const nearEdge =
+				settings.penShape === "freehand" || settings.penShape === "line"
+					? nearestGuideEdge([x, y], this.geometryGuides.guideEdges(), 24)
+					: null;
+			const guideOrigin = this.geometryGuides.getOrigin();
+			const nearCompass =
+				!nearEdge && settings.penShape === "freehand" && settings.compass && guideOrigin
+					? startCompassDrag([x, y], guideOrigin, this.geometryGuides.compassRadius(settings), 22)
+					: null;
+			this.geometryGuides.setSnapPreview(Boolean(nearEdge || nearCompass));
+		}
+	}
+
+	private hideHoverReticle(): void {
+		this.hoverReticle.classList.add("pl-hidden");
+	}
 
 	private readonly onPointerDown = (e: PointerEvent): void => {
 		if (this.isUiTarget(e.target, e.pointerType)) return;
-		if (e.pointerType === "touch") this.setPenNear(false);
+		if (e.pointerType === "touch") {
+			this.setPenNear(false);
+			// Legitimate finger taps right after Pencil lift should immediately work for links & tap-to-type.
+			if (!this.active) this.suppressUntil = 0;
+		}
 		if (this.isDeskSelectPointer(e)) {
 			this.tapToType.cleanupUnusedPadding();
 			this.onDeskSelectDown(e); // [Stage F]
@@ -1302,7 +1648,13 @@ export class InkView implements PluginValue {
 		// Never let the editor see it: no caret move, no focus change, no selection.
 		e.preventDefault();
 		e.stopPropagation();
-		if (this.active || !this.path || !this.store.isLoaded(this.path)) return;
+		// Recover gracefully if iPadOS/WKWebView dropped pointerup on a previous pen contact.
+		if (this.active) {
+			if (e.pointerType === "pen" && this.active.pointerId !== e.pointerId) this.cancelActive();
+			else return;
+		}
+		if (!this.path || !this.store.isLoaded(this.path)) return;
+		this.hideHoverReticle();
 		// Clean up any unused tap-to-type padding before starting a stroke.
 		this.tapToType.cleanupUnusedPadding();
 		// Never auto-convert a formula mid-stroke while the user puts the pen down to keep writing.
@@ -1311,9 +1663,10 @@ export class InkView implements PluginValue {
 		const settings = this.host.getSettings();
 		if (!settings.inkVisible) this.host.showInk();
 		this.capture(e.pointerId);
-		// Make sure the overlay is positioned before converting coordinates (event handler: layout reads OK).
+		// Make sure the overlay is positioned before converting coordinates, then cache transform for the stroke.
 		this.applyGeometry(this.readGeometry(this.view));
-		const [x, y, p] = this.toOverlay(e, this.svg.getBoundingClientRect());
+		this.strokeTransform = this.captureTransform();
+		const [x, y, p] = this.toOverlayFast(e.clientX, e.clientY, e.pressure, this.strokeTransform);
 		const now = performance.now();
 		const pen = e.pointerType === "pen";
 		const svgDoc = docOf(this.view);
@@ -1369,7 +1722,7 @@ export class InkView implements PluginValue {
 		if (tool === "eraser") {
 			const deferred = pen && !eraserEnd && settings.doubleTapEraser;
 			const precise: PreciseErase | null =
-				settings.eraserMode === "precise" ? { radius: ERASER_RADII[settings.eraserSize], pieces: new Map(), els: new Map() } : null;
+				settings.eraserMode === "precise" ? { radius: ERASER_RADII[settings.eraserSize], pieces: new Map(), els: new Map(), dirty: new Set() } : null;
 			const erase: EraseInput = {
 				kind: "erase",
 				...track,
@@ -1381,6 +1734,7 @@ export class InkView implements PluginValue {
 				precise,
 			};
 			this.active = erase;
+			this.setWritingDim(true);
 			this.showEraserCursor(erase, x, y);
 			if (!deferred) this.eraseAlong(erase, x, y, x, y);
 			return;
@@ -1399,10 +1753,13 @@ export class InkView implements PluginValue {
 		const tilt = settings.tiltShading ? pointerTilt(e) : 0;
 		// Geometry/ruler strokes render snapped shapes without tilt outlines; never strip their live stroke!
 		const hasTilt = !geometry && tiltWidthMultiplier(tilt, params.style, params.tool) > 1.01;
-		paint(el, hasTilt ? { ...params, tilts: [tilt] } : params);
+		const pressureSmoother = new PressureSmoother();
+		const smoothedP = pressureSmoother.push(p);
+		const hasRealPressure = pen && e.pressure > 0 && e.pressure !== 0.5;
+		paint(el, hasTilt ? { ...params, tilts: [tilt], points: [[x, y, smoothedP]] } : { ...params, points: [[x, y, smoothedP]] });
 		(tool === "highlighter" ? this.gHlLive : this.gPenLive).appendChild(el);
 		const smoother = new StrokeSmoother(SMOOTHING_PARAMS[settings.smoothing]);
-		smoother.push(x, y, p, eventTime(e));
+		smoother.push(x, y, smoothedP, eventTime(e));
 		const straight: XY | null = tool === "highlighter" && settings.highlighterStraight ? [x, y] : null;
 		const draw: DrawInput = {
 			kind: "draw",
@@ -1427,11 +1784,19 @@ export class InkView implements PluginValue {
 			scribble: new ScribbleTracker(),
 			tiltSamples: [{ x, y, tilt }],
 			hasTilt,
-			lastPressure: p,
+			lastPressure: smoothedP,
 			lastTilt: tilt,
+			pressureSmoother,
+			hasRealPressure,
+			predictedTip: [],
+			lastTextHlCheck: 0,
+			lastTextHlPos: null,
+			lastTextHlPath: null,
+			holdVisualTimer: null,
 		};
 		if (straight) draw.points = straightLine(straight, straight);
 		this.active = draw;
+		this.setWritingDim(true);
 		this.armHold(draw);
 		this.scheduleLive();
 	};
@@ -1481,11 +1846,14 @@ export class InkView implements PluginValue {
 		this.tapToType.trackPointerMove(e);
 		const a = this.active;
 		if (!a && e.pointerType === "mouse") this.onDeskHover(e); // [Stage F] cursor feedback
-		if (!a && e.pointerType === "pen") this.setPenNear(true);
+		if (!a && e.pointerType === "pen") {
+			this.setPenNear(true);
+			if (e.buttons === 0) this.showHoverReticle(e);
+		}
 		if (!a || e.pointerId !== a.pointerId) return;
 		e.preventDefault();
 		e.stopPropagation();
-		const rect = this.svg.getBoundingClientRect();
+		const tf = this.strokeTransform ?? (this.strokeTransform = this.captureTransform());
 		let rawCoalesced: PointerEvent[] = [];
 		if (typeof e.getCoalescedEvents === "function") {
 			try {
@@ -1512,7 +1880,7 @@ export class InkView implements PluginValue {
 		const now = performance.now();
 		const settings = this.host.getSettings();
 		for (const ev of list) {
-			const [x, y, p] = this.toOverlay(ev, rect);
+			const [x, y, rawP] = this.toOverlayFast(ev.clientX, ev.clientY, ev.pressure, tf);
 			if (a.kind === "drag") {
 				a.cur = [x, y];
 				a.maxMove = Math.max(a.maxMove, Math.hypot(x - a.start[0], y - a.start[1]));
@@ -1520,13 +1888,18 @@ export class InkView implements PluginValue {
 			}
 			a.maxMove = Math.max(a.maxMove, Math.hypot(x - a.downX, y - a.downY));
 			if (a.kind === "draw") {
-				if (ev.pointerType !== "pen" || ev.pressure > 0) a.lastPressure = p;
+				if (ev.pointerType !== "pen" || ev.pressure > 0) {
+					if (ev.pointerType === "pen" && !a.hasRealPressure && ev.pressure > 0 && ev.pressure !== 0.5 && a.smoother.points.length <= 3) {
+						a.hasRealPressure = true;
+					}
+					a.lastPressure = a.pressureSmoother.push(rawP);
+				}
 				const tilt = settings.tiltShading ? pointerTilt(ev) : 0;
 				a.lastTilt = tilt;
 				if (!a.geometry && !a.snap && !a.hasTilt && tiltWidthMultiplier(tilt, a.style, a.tool) > 1.01) {
 					a.hasTilt = true;
 					a.curve = null;
-					paint(a.el, { ...a, tilts: [tilt] });
+					paint(a.el, { ...a, tilts: [tilt], points: a.points });
 				}
 				if (a.geometry) {
 					this.moveGeometry(a.geometry, [x, y]);
@@ -1549,6 +1922,7 @@ export class InkView implements PluginValue {
 					a.holdY = y;
 					a.lastMoveAt = now;
 					a.holdTried = false;
+					this.hideHoldRing();
 				}
 			} else if (a.kind === "lasso") {
 				if (a.rect) {
@@ -1573,9 +1947,26 @@ export class InkView implements PluginValue {
 				a.lastY = y;
 			}
 		}
+		if (a.kind === "draw") {
+			a.predictedTip = [];
+			if (!a.geometry && !a.snap && !a.straight && typeof e.getPredictedEvents === "function") {
+				try {
+					const pred = e.getPredictedEvents();
+					for (let i = 0; i < pred.length && a.predictedTip.length < 3; i++) {
+						const pv = pred[i];
+						if (!Number.isFinite(pv.clientX) || !Number.isFinite(pv.clientY)) continue;
+						if (pv.clientX === 0 && pv.clientY === 0 && (Math.abs(e.clientX) > 20 || Math.abs(e.clientY) > 20)) continue;
+						const [px, py] = this.toOverlayFast(pv.clientX, pv.clientY, pv.pressure, tf);
+						a.predictedTip.push([px, py, a.lastPressure]);
+					}
+				} catch {
+					/* ignore */
+				}
+			}
+			this.armHold(a);
+		}
 		if (a.kind === "erase") this.showEraserCursor(a, a.lastX, a.lastY);
-		if (a.kind === "draw") this.armHold(a);
-		if (a.kind !== "erase") this.scheduleLive();
+		this.scheduleLive();
 	};
 
 	private readonly onPointerEnd = (e: PointerEvent): void => {
@@ -1602,7 +1993,12 @@ export class InkView implements PluginValue {
 		// A cancellation discards the preview and leaves any earlier tap pending.
 		if (completed) this.active = null;
 		else this.cancelActive();
+		const tf = this.strokeTransform;
+		this.strokeTransform = null;
+		this.setWritingDim(false);
+		this.geometryGuides.setSnapPreview(false);
 		this.suppressUntil = performance.now() + SUPPRESS_MS;
+		if (e.pointerType === "pen") this.lastPenUpAt = performance.now();
 		try {
 			if (this.view.scrollDOM.hasPointerCapture(e.pointerId)) this.view.scrollDOM.releasePointerCapture(e.pointerId);
 		} catch {
@@ -1620,7 +2016,9 @@ export class InkView implements PluginValue {
 		}
 		if (a.kind === "draw") {
 			this.clearHold(a);
-			const [x, y, p] = this.toOverlay(e, this.svg.getBoundingClientRect());
+			a.predictedTip = [];
+			this.hideSnapNodes();
+			const [x, y, rawP] = tf ? this.toOverlayFast(e.clientX, e.clientY, e.pressure, tf) : this.toOverlay(e, this.svg.getBoundingClientRect());
 			if (a.geometry) {
 				a.maxMove = Math.max(a.maxMove, Math.hypot(x - a.downX, y - a.downY));
 				this.moveGeometry(a.geometry, [x, y]);
@@ -1630,7 +2028,7 @@ export class InkView implements PluginValue {
 			} else if (!a.snap && Number.isFinite(x) && Number.isFinite(y)) {
 				// Capture the lift coordinate so fast strokes never lose their final segment between
 				// the last pointermove and pointerup, reusing last contact pressure when pressure === 0.
-				const finalP = e.pointerType === "pen" && e.pressure === 0 ? a.lastPressure : p;
+				const finalP = e.pointerType === "pen" && e.pressure === 0 ? a.lastPressure : a.pressureSmoother.push(rawP);
 				const tip = a.smoother.tip;
 				if (!tip || Math.hypot(x - tip[0], y - tip[1]) > 0.5) {
 					a.maxMove = Math.max(a.maxMove, Math.hypot(x - a.downX, y - a.downY));
@@ -1660,8 +2058,14 @@ export class InkView implements PluginValue {
 			win.clearTimeout(pending.timer);
 			pending.discard();
 			this.discardInput(a);
-			if (settings.doubleTapAction === "eraser" || !this.host.runPencilGestureAction) this.host.toggleEraser();
-			else this.host.runPencilGestureAction(settings.doubleTapAction);
+			if (settings.doubleTapAction === "eraser" || !this.host.runPencilGestureAction) {
+				this.host.toggleEraser();
+				const nextTool = this.host.getSettings().tool;
+				this.hud.show({ icon: nextTool === "eraser" ? "eraser" : "pen-line", label: nextTool === "eraser" ? "Eraser" : "Pen" });
+			} else {
+				this.host.runPencilGestureAction(settings.doubleTapAction);
+				if (settings.doubleTapAction === "undo") this.hud.show({ icon: "undo-2", label: "Undo" });
+			}
 			return;
 		}
 		// Stage E: a tap next to ink written in the last moments is handwriting (i-dot, full stop):
@@ -1691,13 +2095,18 @@ export class InkView implements PluginValue {
 		else if (a.kind === "lasso") this.finishLasso(a);
 		else {
 			if (a.deferred) this.eraseAlong(a, a.downX, a.downY, a.downX, a.downY);
-			if (a.precise) this.commitPrecise(a.precise);
+			if (a.precise) {
+				this.flushPrecisePreview(a.precise);
+				this.commitPrecise(a.precise);
+			}
 		}
 	}
 
 	/** Drop an input without any effect (double-tap). */
 	private discardInput(a: DrawInput | EraseInput | LassoInput): void {
 		if (a.kind === "draw") {
+			this.clearHold(a);
+			this.hideSnapNodes();
 			this.clearFade();
 			a.el.remove();
 		} else if (a.kind === "lasso") {
@@ -1726,9 +2135,13 @@ export class InkView implements PluginValue {
 	private cancelActive(): void {
 		const a = this.active;
 		this.active = null;
+		this.strokeTransform = null;
+		this.setWritingDim(false);
+		this.geometryGuides.setSnapPreview(false);
 		if (!a) return;
 		if (a.kind === "draw") {
 			this.clearHold(a);
+			this.hideSnapNodes();
 			this.clearFade();
 			a.el.remove();
 		} else if (a.kind === "lasso") {
@@ -1752,13 +2165,26 @@ export class InkView implements PluginValue {
 			if (a.kind === "draw") {
 				if (a.geometry) this.updateDrawGeometry(a);
 				if (a.snap) this.updateSnap(a);
-				// [Stage C] live preview: a highlighter stroke over typed text shows the snapped rects.
-				const snapped =
-					a.tool === "highlighter" && this.host.getSettings().highlighterSnapText !== false
-						? this.textHl.livePath(a.smoother.livePoints())
-						: null;
+				// [Stage C] live preview: throttle DOM layout reads for highlighter text snapping.
+				let snapped: string | null = null;
+				if (a.tool === "highlighter" && this.host.getSettings().highlighterSnapText !== false) {
+					const now = performance.now();
+					const tip = a.smoother.tip;
+					const moved =
+						!a.lastTextHlPos ||
+						!tip ||
+						Math.hypot(tip[0] - a.lastTextHlPos[0], tip[1] - a.lastTextHlPos[1]) >= 4;
+					if (now - a.lastTextHlCheck >= 60 || moved) {
+						a.lastTextHlCheck = now;
+						a.lastTextHlPos = tip ? [tip[0], tip[1]] : null;
+						a.lastTextHlPath = this.textHl.livePath(a.smoother.livePoints());
+					}
+					snapped = a.lastTextHlPath;
+				}
 				a.el.setAttribute("d", snapped ?? this.livePath(a));
 				this.previewScribble(a);
+			} else if (a.kind === "erase" && a.precise) {
+				this.flushPrecisePreview(a.precise);
 			} else if (a.kind === "lasso") {
 				a.el.setAttribute("d", a.rect ? `${polylinePath(rectPolygon(a.points[0], a.points[a.points.length - 1]))} Z` : polylinePath(a.points));
 			} else if (a.kind === "drag") {
@@ -1781,18 +2207,23 @@ export class InkView implements PluginValue {
 
 	/**
 	 * Path of the in-progress stroke. Freehand centerlines extend a cached curve (only new filtered
-	 * points are appended; the raw pen position is the tip, so the ink never trails the pen) and
-	 * produce exactly what `strokeToPath` will draw for the committed stroke. Other styles redraw
+	 * points are appended; the raw pen position + optional predicted tip is drawn so ink never lags)
+	 * and produce exactly what `strokeToPath` will draw for the committed stroke. Other styles redraw
 	 * from the filtered points + tip.
 	 */
 	private livePath(a: DrawInput): string {
 		if (a.geometry && !a.snap) return "";
 		if (a.snap || a.straight || a.finalized) return strokeToPath(this.drawShape(a), { last: true });
 		const sm = a.smoother;
+		const pred = a.predictedTip;
 		if (!a.curve) {
-			const pts = sm.livePoints();
+			const live = sm.livePoints();
+			const pts = pred.length > 0 ? [...live, ...pred] : live;
 			const tilts = a.hasTilt ? resampleTilts(a.tiltSamples, pts, a.style, a.tool) : undefined;
-			return strokeToPath({ ...this.drawShape(a, tilts), points: pts }, { last: false });
+			return strokeToPath(
+				{ ...this.drawShape(a, tilts), points: pts },
+				{ last: false, simulatePressure: !a.hasRealPressure },
+			);
 		}
 		// Dashed strokes thin their centerline (same rule as `centerlinePath`) so the pattern stays put.
 		const minDist = isDashed(a) ? DASH_MIN_DISTANCE : 0;
@@ -1803,7 +2234,8 @@ export class InkView implements PluginValue {
 			a.curve.push(p);
 			a.curveLast = p;
 		}
-		return a.curve.path(sm.tip);
+		const tip = pred.length > 0 ? pred[pred.length - 1] : sm.tip;
+		return a.curve.path(tip);
 	}
 
 	/** On lift: the final freehand points (filtered + lift point, lightly simplified). Idempotent. */
@@ -1886,6 +2318,26 @@ export class InkView implements PluginValue {
 		}
 		if (this.geo) this.store.setContentWidth(path, Math.round(this.geo.width));
 		this.store.addStroke(path, stroke);
+		if (a.snap && a.preSnapPoints && a.preSnapPoints.length > 0 && !a.geometry) {
+			const rawPts = a.preSnapPoints;
+			const rawTilts = settings.tiltShading ? resampleTilts(a.tiltSamples, rawPts, a.style, a.tool) : undefined;
+			const snapKind = a.snap.spec;
+			const strokeId = stroke.id;
+			this.hud.show({
+				icon: "shapes",
+				label: shapeLabel(snapKind),
+				actionLabel: "Keep hand-drawn",
+				durationMs: 3200,
+				onAction: () => {
+					if (this.destroyed || this.path !== path || !this.store.isLoaded(path)) return;
+					const rawStroke = this.anchoredStroke(
+						{ tool: a.tool, color: a.color, size: a.size, style: a.style, tilts: rawTilts },
+						rawPts,
+					);
+					this.store.replaceStrokes(path, [strokeId], [rawStroke]);
+				},
+			});
+		}
 		if (box && this.geo) this.pageGuides.bumpIfNearBottom(box.maxY, this.geo.height);
 		if (a.tool === "pen" && !a.snap && settings.mathMode) {
 			this.formulaBar.recordPenStroke(stroke.id);
@@ -1917,6 +2369,7 @@ export class InkView implements PluginValue {
 		if (now - a.lastScribbleCheck < SCRIBBLE_PREVIEW_MS) return;
 		a.lastScribbleCheck = now;
 		const ids = a.scribble.update(a.points, now - a.downAt, (box) => this.scribbleCandidates(box));
+		a.el.classList.toggle("pl-scribble-live", ids.size > 0 || a.scribble.engaged);
 		this.clearFade();
 		if (ids.size === 0) return;
 		for (const [s, r] of this.rendered) {
@@ -1946,7 +2399,7 @@ export class InkView implements PluginValue {
 			if (!erasable(s.tool, a.highlighterOnly)) continue;
 			const hit = s.text
 				? this.textHl.hitSegment(s, x1, y1, x2, y2, STROKE_ERASER_RADIUS) // [Stage C] against its rects
-				: hitTestStrokeSegment(s, x1, y1, x2, y2, STROKE_ERASER_RADIUS, r.x, r.top);
+				: hitTestStrokeSegment(s, x1, y1, x2, y2, STROKE_ERASER_RADIUS, r.x, r.top, shapeOf(s).box);
 			if (hit) ids.push(s.id);
 		}
 		if (ids.length > 0) this.store.removeStrokes(this.path, ids, a.batchId);
@@ -1957,7 +2410,7 @@ export class InkView implements PluginValue {
 		return a?.kind === "erase" && !!a.precise?.pieces.has(s);
 	}
 
-	/** Precise eraser: split the touched strokes' current pieces; draw the pieces live. */
+	/** Precise eraser: split the touched strokes' current pieces; batch DOM updates per rAF. */
 	private erasePrecise(a: EraseInput, x1: number, y1: number, x2: number, y2: number): void {
 		const pe = a.precise!;
 		const seg = [x1, y1, x2, y2] as const;
@@ -1989,18 +2442,27 @@ export class InkView implements PluginValue {
 			if (!next) continue;
 			pe.pieces.set(s, next);
 			r.el.classList.add("pl-hidden");
+			pe.dirty.add(s);
+		}
+	}
+
+	private flushPrecisePreview(pe: PreciseErase): void {
+		if (pe.dirty.size === 0) return;
+		const svgDoc = docOf(this.view);
+		for (const s of pe.dirty) {
+			const next = pe.pieces.get(s) ?? [];
 			for (const el of pe.els.get(s) ?? []) el.remove();
 			const group = s.tool === "highlighter" ? this.gHlLive : this.gPenLive;
-			const svgDoc = docOf(this.view);
 			const els = next.map((pts) => {
 				const el = svgEl(svgDoc, "path");
-				paint(el, s);
+				paint(el, { ...s, points: pts });
 				el.setAttribute("d", strokeToPath({ tool: s.tool, size: s.size, style: s.style, points: pts, ...(s.shape ? { shape: "polyline" as const } : {}) }));
 				group.appendChild(el);
 				return el;
 			});
 			pe.els.set(s, els);
 		}
+		pe.dirty.clear();
 	}
 
 	/** Lift: replace every cut stroke by its pieces (new ids, re-anchored) as ONE undoable op. */
@@ -2038,6 +2500,7 @@ export class InkView implements PluginValue {
 		}
 		pe.pieces.clear();
 		pe.els.clear();
+		pe.dirty.clear();
 		if (cut.length > 0) {
 			this.store.replaceStrokes(
 				path,
@@ -2059,6 +2522,7 @@ export class InkView implements PluginValue {
 		for (const els of pe.els.values()) for (const el of els) el.remove();
 		pe.pieces.clear();
 		pe.els.clear();
+		pe.dirty.clear();
 	}
 
 	private showEraserCursor(a: EraseInput, x: number, y: number): void {
@@ -2077,8 +2541,57 @@ export class InkView implements PluginValue {
 	private armHold(a: DrawInput): void {
 		const s = this.host.getSettings();
 		if (a.tool !== "pen" || !s.shapeSnap || a.geometry || a.snap || a.holdTimer !== null || a.holdTried) return;
-		const wait = Math.max(10, s.shapeHoldMs - (performance.now() - a.lastMoveAt));
-		a.holdTimer = winOf(this.view).setTimeout(() => this.onHold(a), wait);
+		const win = winOf(this.view);
+		const elapsed = performance.now() - a.lastMoveAt;
+		const wait = Math.max(10, s.shapeHoldMs - elapsed);
+		a.holdTimer = win.setTimeout(() => this.onHold(a), wait);
+		if (a.holdVisualTimer === null && a.points.length >= 2 && a.maxMove >= 8) {
+			const visualWait = Math.max(20, Math.round(s.shapeHoldMs * 0.35) - elapsed);
+			a.holdVisualTimer = win.setTimeout(() => {
+				a.holdVisualTimer = null;
+				if (this.active !== a || a.snap || a.holdTried) return;
+				if (performance.now() - a.lastMoveAt < s.shapeHoldMs * 0.3) return;
+				this.showHoldRing(a.holdX, a.holdY);
+			}, visualWait);
+		}
+	}
+
+	private showHoldRing(x: number, y: number): void {
+		const sx = this.strokeTransform?.sx ?? this.effectiveScaleX();
+		this.holdRing.setAttribute("cx", String(x));
+		this.holdRing.setAttribute("cy", String(y));
+		this.holdRing.setAttribute("r", String(11 / Math.max(0.5, sx)));
+		this.holdRing.classList.remove("pl-hidden");
+	}
+
+	private hideHoldRing(): void {
+		this.holdRing.classList.add("pl-hidden");
+	}
+
+	private showSnapNodes(spec: ShapeSpec): void {
+		const doc = docOf(this.view);
+		if (typeof doc.createElementNS !== "function") return;
+		const sx = Math.max(0.5, this.strokeTransform?.sx ?? this.effectiveScaleX());
+		const r = 4 / sx;
+		const pts: XY[] = [];
+		if (spec.kind === "line" || spec.kind === "arrow") pts.push(spec.a, spec.b);
+		else if ("vertices" in spec) pts.push(...spec.vertices);
+		else if ("cx" in spec && "cy" in spec) pts.push([spec.cx, spec.cy]);
+		this.snapNodes.replaceChildren(
+			...pts.map(([x, y]) => {
+				const c = svgEl(doc, "circle", "pl-snap-node");
+				c.setAttribute("cx", String(x));
+				c.setAttribute("cy", String(y));
+				c.setAttribute("r", String(r));
+				return c;
+			}),
+		);
+		this.snapNodes.classList.remove("pl-hidden");
+	}
+
+	private hideSnapNodes(): void {
+		this.snapNodes.classList.add("pl-hidden");
+		this.snapNodes.replaceChildren();
 	}
 
 	private moveGeometry(geometry: DrawGeometry, point: XY): void {
@@ -2091,27 +2604,38 @@ export class InkView implements PluginValue {
 		const minDrag = 2;
 		if (!geometry || a.maxMove < minDrag) return;
 		let spec: ShapeSpec | null = null;
+		let lenPx = 0;
 		if (geometry.kind === "compass") {
 			spec = compassShape(geometry.drag, minDrag);
+			if (spec && spec.kind === "arc") lenPx = Math.abs(spec.sweep) * spec.r;
 		} else if (geometry.end) {
 			const end = geometry.edge ? projectToInfiniteEdge(geometry.end, geometry.edge) : geometry.end;
-			if (Math.hypot(end[0] - geometry.start[0], end[1] - geometry.start[1]) >= minDrag) spec = draggedShape(geometry.shape, geometry.start, end);
+			lenPx = Math.hypot(end[0] - geometry.start[0], end[1] - geometry.start[1]);
+			if (lenPx >= minDrag) spec = draggedShape(geometry.shape, geometry.start, end);
 		}
 		if (!spec) {
 			a.snap = null;
 			return;
+		}
+		if ((geometry.kind === "compass" || (geometry.kind === "shape" && geometry.edge)) && lenPx >= minDrag) {
+			this.geometryGuides.setSnapPreview(true, lenPx / PX_PER_CM);
 		}
 		a.snap = { spec0: spec, spec, p0: [a.downX, a.downY], pen: null };
 		a.points = shapeToPoints(spec).map(([px, py]): Point => [px, py, 0.5]);
 	}
 
 	private clearHold(a: DrawInput): void {
-		if (a.holdTimer !== null) winOf(this.view).clearTimeout(a.holdTimer);
+		const win = winOf(this.view);
+		if (a.holdTimer !== null) win.clearTimeout(a.holdTimer);
 		a.holdTimer = null;
+		if (a.holdVisualTimer !== null) win.clearTimeout(a.holdVisualTimer);
+		a.holdVisualTimer = null;
+		this.hideHoldRing();
 	}
 
 	private onHold(a: DrawInput): void {
 		a.holdTimer = null;
+		this.hideHoldRing();
 		if (this.active !== a || a.snap) return;
 		const holdMs = this.host.getSettings().shapeHoldMs;
 		if (performance.now() - a.lastMoveAt < holdMs - 15) {
@@ -2123,12 +2647,16 @@ export class InkView implements PluginValue {
 		const spec = recognizeShape(a.points);
 		if (!spec) return;
 		this.clearFade();
+		a.preSnapPoints = a.points.map((p): Point => [p[0], p[1], p[2]]);
 		a.snap = { spec0: spec, spec, p0: [a.holdX, a.holdY], pen: null };
 		a.points = shapeToPoints(spec).map((p): Point => [p[0], p[1], 0.5]);
 		if (a.hasTilt) {
 			a.hasTilt = false;
-			paint(a.el, { ...this.drawShape(a), color: a.color });
+			paint(a.el, { ...this.drawShape(a), color: a.color, points: a.points });
 		}
+		a.el.classList.add("pl-snap-flash");
+		winOf(this.view).setTimeout(() => a.el.classList.remove("pl-snap-flash"), 360);
+		this.showSnapNodes(spec);
 		this.scheduleLive();
 	}
 
@@ -2139,6 +2667,7 @@ export class InkView implements PluginValue {
 		snap.spec = adjustShape(snap.spec0, snap.p0, snap.pen);
 		snap.pen = null;
 		a.points = shapeToPoints(snap.spec).map((p): Point => [p[0], p[1], 0.5]);
+		this.showSnapNodes(snap.spec);
 	}
 
 	// -------------------------------------------------------------------------------------------
@@ -2248,31 +2777,67 @@ export class InkView implements PluginValue {
 		return { minX: minX - SEL_PAD, minY: minY - SEL_PAD, maxX: maxX + SEL_PAD, maxY: maxY + SEL_PAD };
 	}
 
-	private hitSel(x: number, y: number): SelectionHit {
+	private hitSel(x: number, y: number): ProSelectionHit {
 		const b = this.selectionBox();
-		return b ? hitSelection(b, x, y, HANDLE_HIT, 4) : null;
+		if (!b) return null;
+		const sx = Math.max(0.5, this.effectiveScaleX());
+		return hitSelectionPro(b, x, y, HANDLE_HIT / sx, ROT_STEM_LEN / sx, 4 / sx);
 	}
 
-	private startDrag(pointerId: number, hit: Exclude<SelectionHit, null>, x: number, y: number): void {
+	private startDrag(pointerId: number, hit: Exclude<ProSelectionHit, null>, x: number, y: number): void {
 		const b = this.selectionBox();
 		if (!b) return;
-		this.active = {
-			kind: "drag",
-			pointerId,
-			mode: hit === "handle" ? "scale" : "move",
-			start: [x, y],
-			cur: [x, y],
-			origin: [b.minX, b.minY],
-			handle: [b.maxX, b.maxY],
-			maxMove: 0,
-		};
+		const sx = Math.max(0.5, this.effectiveScaleX());
+		if (hit === "rotate") {
+			const cx = (b.minX + b.maxX) / 2;
+			const cy = (b.minY + b.maxY) / 2;
+			this.active = {
+				kind: "drag",
+				pointerId,
+				mode: "rotate",
+				start: [x, y],
+				cur: [x, y],
+				origin: [cx, cy],
+				handle: rotateHandlePoint(b, ROT_STEM_LEN / sx),
+				rotDeg: 0,
+				maxMove: 0,
+			};
+		} else if (hit === "inside") {
+			this.active = {
+				kind: "drag",
+				pointerId,
+				mode: "move",
+				start: [x, y],
+				cur: [x, y],
+				origin: [b.minX, b.minY],
+				handle: [b.maxX, b.maxY],
+				maxMove: 0,
+			};
+		} else {
+			this.active = {
+				kind: "drag",
+				pointerId,
+				mode: "scale",
+				corner: hit,
+				start: [x, y],
+				cur: [x, y],
+				origin: oppositeCorner(b, hit),
+				handle: cornerPoint(b, hit),
+				maxMove: 0,
+			};
+		}
 		this.dragT = { ...IDENTITY };
 		this.renderSelection();
 	}
 
 	private dragTransform(a: DragInput): SelectionTransform {
 		if (a.mode === "move") return { dx: a.cur[0] - a.start[0], dy: a.cur[1] - a.start[1], scale: 1, ox: 0, oy: 0 };
-		// The handle follows the pointer (keeping the grab offset).
+		if (a.mode === "rotate") {
+			const rot = handleRotation(a.origin, a.start, a.cur);
+			a.rotDeg = rot.deg;
+			return { dx: 0, dy: 0, scale: 1, ox: a.origin[0], oy: a.origin[1], rot: rot.angle };
+		}
+		// The corner handle follows the pointer (keeping the grab offset).
 		const target: XY = [a.cur[0] + a.handle[0] - a.start[0], a.cur[1] + a.handle[1] - a.start[1]];
 		return { dx: 0, dy: 0, scale: handleScale(a.origin, a.handle, target), ox: a.origin[0], oy: a.origin[1] };
 	}
@@ -2577,7 +3142,7 @@ export class InkView implements PluginValue {
 		const hit = this.selection ? this.hitSel(x, y) : null;
 		// Right-click only distinguishes the selection from everything else (no stroke hit-test).
 		const stroke = !hit && e.button === 0 ? this.strokeAt(x, y) : null;
-		const target: DeskTarget = hit === "handle" ? "handle" : hit ? "selection" : stroke ? "stroke" : "empty";
+		const target: DeskTarget = hit && hit !== "inside" ? "handle" : hit ? "selection" : stroke ? "stroke" : "empty";
 		const action = deskPress(target, e.button, !!this.host.clipboard);
 		if (action === "pass") return;
 		if (action === "paste-menu") {
@@ -2687,7 +3252,9 @@ export class InkView implements PluginValue {
 			const at = this.hoverAt;
 			if (!at || this.active || this.host.deskSelect() === null) return;
 			const hit = this.selection ? this.hitSel(at[0], at[1]) : null;
-			this.setHoverCursor(hit === "handle" ? "resize" : hit === "inside" ? "move" : this.strokeAt(at[0], at[1]) ? "pointer" : "");
+			this.setHoverCursor(
+				hit === "rotate" ? "grab" : hit && hit !== "inside" ? "resize" : hit === "inside" ? "move" : this.strokeAt(at[0], at[1]) ? "pointer" : "",
+			);
 		});
 	}
 
@@ -2756,23 +3323,78 @@ export class InkView implements PluginValue {
 		return [geo.width / 2, (vis.minY + vis.maxY) / 2];
 	}
 
-	/** Draw the dashed selection box, its handle and the context menu (or hide them). */
+	/** Draw the dashed selection box, its 4 corner + rotation handles, and the context menu (or hide them). */
 	private renderSelection(): void {
 		const box = this.selection && this.host.getSettings().inkVisible ? this.selectionBox() : null;
+		const corners = [this.selCorners.nw, this.selCorners.ne, this.selCorners.sw, this.selCorners.se];
 		if (!box) {
 			this.selRect.classList.add("pl-hidden");
-			this.selHandle.classList.add("pl-hidden");
+			for (const c of corners) c.classList.add("pl-hidden");
+			this.selRotStem.classList.add("pl-hidden");
+			this.selRotHandle.classList.add("pl-hidden");
+			this.selRotBadge.classList.add("pl-hidden");
 		} else {
-			const b = this.dragT ? transformBox(box, this.dragT) : box;
+			const sx = Math.max(0.5, this.effectiveScaleX());
+			const rCorner = 6 / sx;
+			const rRot = 6.5 / sx;
+			const stemLen = ROT_STEM_LEN / sx;
+			const hasRot = !!(this.dragT?.rot && Math.abs(this.dragT.rot) > 1e-6);
+			const b = this.dragT && !hasRot ? transformBox(box, this.dragT) : box;
+			const tf = hasRot && this.dragT ? svgTransform(this.dragT).trim() : "";
+
+			const setTf = (el: SVGElement) => {
+				if (tf) el.setAttribute("transform", tf);
+				else el.removeAttribute?.("transform");
+			};
+
 			const r = this.selRect;
 			r.classList.remove("pl-hidden");
 			r.setAttribute("x", String(b.minX));
 			r.setAttribute("y", String(b.minY));
 			r.setAttribute("width", String(Math.max(1, b.maxX - b.minX)));
 			r.setAttribute("height", String(Math.max(1, b.maxY - b.minY)));
-			this.selHandle.classList.remove("pl-hidden");
-			this.selHandle.setAttribute("cx", String(b.maxX));
-			this.selHandle.setAttribute("cy", String(b.maxY));
+			setTf(r);
+
+			const pts: Record<SelectionCorner, XY> = {
+				nw: [b.minX, b.minY],
+				ne: [b.maxX, b.minY],
+				sw: [b.minX, b.maxY],
+				se: [b.maxX, b.maxY],
+			};
+			for (const k of ["nw", "ne", "sw", "se"] as const) {
+				const c = this.selCorners[k];
+				c.classList.remove("pl-hidden");
+				c.setAttribute("cx", String(pts[k][0]));
+				c.setAttribute("cy", String(pts[k][1]));
+				c.setAttribute("r", String(rCorner));
+				setTf(c);
+			}
+
+			const midX = (b.minX + b.maxX) / 2;
+			const rotY = b.minY - stemLen;
+			this.selRotStem.classList.remove("pl-hidden");
+			this.selRotStem.setAttribute("x1", String(midX));
+			this.selRotStem.setAttribute("y1", String(b.minY));
+			this.selRotStem.setAttribute("x2", String(midX));
+			this.selRotStem.setAttribute("y2", String(rotY));
+			setTf(this.selRotStem);
+
+			this.selRotHandle.classList.remove("pl-hidden");
+			this.selRotHandle.setAttribute("cx", String(midX));
+			this.selRotHandle.setAttribute("cy", String(rotY));
+			this.selRotHandle.setAttribute("r", String(rRot));
+			setTf(this.selRotHandle);
+
+			if (this.active?.kind === "drag" && this.active.mode === "rotate" && this.active.maxMove >= SEL_TAP_MOVE) {
+				const deg = this.active.rotDeg ?? 0;
+				const [rx, ry] = rotateHandlePoint(b, stemLen + 14 / sx);
+				this.selRotBadge.classList.remove("pl-hidden");
+				this.selRotBadge.setAttribute("x", String(rx));
+				this.selRotBadge.setAttribute("y", String(ry));
+				this.selRotBadge.textContent = `${deg}°`;
+			} else {
+				this.selRotBadge.classList.add("pl-hidden");
+			}
 		}
 		const dragging = this.active?.kind === "drag" && this.active.maxMove >= SEL_TAP_MOVE;
 		this.selMenu.render(box, !!this.geo, dragging, this.svg.getBoundingClientRect(), this.effectiveScaleX(), this.effectiveScaleY());
@@ -2797,6 +3419,12 @@ const SUPPRESSED = ["mousedown", "mouseup", "click", "dblclick", "auxclick", "co
 function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
 	if (a.length !== b.length) return false;
 	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
+
+function isSingleAppend<T>(prev: readonly T[], next: readonly T[]): boolean {
+	if (next.length !== prev.length + 1) return false;
+	for (let i = 0; i < prev.length; i++) if (prev[i] !== next[i]) return false;
 	return true;
 }
 

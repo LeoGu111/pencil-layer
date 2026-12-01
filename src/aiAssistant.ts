@@ -4,7 +4,7 @@
  * - **Desktop (Electron):** Native Obsidian sidebar pane (`GeminiWebView`) embedding
  *   `https://gemini.google.com/app` in a persistent `<webview>` partition so users sign in directly
  *   with their Google Account (Google AI Pro) — zero API key required.
- * - **iPad / iPadOS (WKWebView) & Desktop Modal:** Account-first workflow with 1-tap clipboard
+ * - **iPad / iPadOS & Desktop Modal:** Account-first workflow with 1-tap clipboard
  *   handoff (copies handwritten sketch/formula PNG image or question + note context directly to
  *   the system clipboard and opens `https://gemini.google.com/app` in your logged-in Google AI Pro
  *   account — ideal side-by-side in iPad Split View / Slide Over).
@@ -239,65 +239,25 @@ export class GeminiAssistantModal extends Modal {
 
 		const hasKey = this.host.getApiKey().trim().length > 0;
 
-		// Account-first hero card (zero API key needed!)
-		const accountCard = contentEl.createDiv({ cls: "pl-ai-account-card" });
-		const accountText = accountCard.createDiv({ cls: "pl-ai-account-desc" });
-		if (Platform.isDesktopApp) {
-			accountText.setText(
-				"Sign in directly with your Google account (Google AI Pro) in the Obsidian sidebar — no API key required.",
-			);
-		} else {
-			accountText.setText(
-				"Use your Google AI Pro account without an API key: your question or handwritten image is copied and opened directly in Gemini (ideal in iPad Split View). (Note: Google blocks account logins inside embedded iPadOS WebViews.)",
-			);
-		}
-		const accountActions = accountCard.createDiv({ cls: "pl-ai-account-actions" });
-		if (this.opts.imageBase64Png) {
-			const imgBtn = accountActions.createEl("button", {
-				cls: "mod-cta",
-				text: Platform.isDesktopApp ? "Copy image & open Gemini sidebar" : "Copy image & open Gemini (account) ↗",
-			});
-			imgBtn.addEventListener("click", () => {
-				const openSidebar = this.host.openSidebar ? () => this.host.openSidebar!() : undefined;
-				void handoffImageToGeminiAccount(this.opts.imageBase64Png!, openSidebar).then(() => this.close());
-			});
-		}
-		const textProBtn = accountActions.createEl("button", {
-			cls: this.opts.imageBase64Png ? "" : "mod-cta",
-			text: this.opts.imageBase64Png
-				? Platform.isDesktopApp
-					? "Copy question & image & open Gemini sidebar"
-					: "Copy question, context & image & open Gemini ↗"
-				: Platform.isDesktopApp
-					? "Copy question & open Gemini sidebar"
-					: "Copy question + context & open Gemini ↗",
-		});
-		textProBtn.addEventListener("click", () => void this.openInGoogleAiPro());
+		// 1. Concise jargon-free subtitle
+		const subtitle = contentEl.createDiv({ cls: "pl-ai-subtitle" });
+		subtitle.setText(
+			Platform.isDesktopApp
+				? "Ask with your Google account in the sidebar — no API key required."
+				: "Copy your question or handwriting and open Gemini side by side — no API key required.",
+		);
 
-		// Attached handwritten selection preview (if launched from Lasso)
+		// 2. Attached handwritten selection card (if launched from Lasso)
 		if (this.opts.imageBase64Png) {
 			const att = contentEl.createDiv({ cls: "pl-ai-attachment" });
 			att.createEl("img", {
 				cls: "pl-ai-attachment-img",
 				attr: { src: `data:image/png;base64,${this.opts.imageBase64Png}`, alt: "Selected handwriting" },
 			});
-			att.createSpan({ cls: "pl-ai-attachment-label", text: "Handwritten selection ready to copy / send" });
+			att.createSpan({ cls: "pl-ai-attachment-label", text: "Handwritten selection ready to copy or send" });
 		}
 
-		// Context toggle if note text exists
-		if (this.opts.noteContext?.trim()) {
-			const ctxRow = contentEl.createEl("label", { cls: "pl-ai-ctx-toggle" });
-			const cb = ctxRow.createEl("input", { type: "checkbox" });
-			cb.checked = this.includeNoteContext;
-			cb.addEventListener("change", () => {
-				this.includeNoteContext = cb.checked;
-			});
-			ctxRow.createSpan({
-				text: `Include note context${this.opts.noteTitle ? ` (${this.opts.noteTitle})` : ""}`,
-			});
-		}
-
-		// Quick prompt chips
+		// 3. Quick prompt chips
 		const chips = contentEl.createDiv({ cls: "pl-ai-chips" });
 		const presets = this.opts.imageBase64Png ? QUICK_PROMPTS_IMAGE : QUICK_PROMPTS_TEXT;
 		for (const p of presets) {
@@ -309,7 +269,7 @@ export class GeminiAssistantModal extends Modal {
 			});
 		}
 
-		// Input bar
+		// 4. Question composer + styled context toggle
 		const composer = contentEl.createDiv({ cls: "pl-ai-composer" });
 		this.inputEl = composer.createEl("textarea", {
 			cls: "pl-ai-input",
@@ -340,6 +300,18 @@ export class GeminiAssistantModal extends Modal {
 		};
 		ensureSendButton(hasKey);
 
+		if (this.opts.noteContext?.trim()) {
+			const ctxRow = contentEl.createEl("label", { cls: "pl-ai-ctx-toggle" });
+			const cb = ctxRow.createEl("input", { type: "checkbox" });
+			cb.checked = this.includeNoteContext;
+			cb.addEventListener("change", () => {
+				this.includeNoteContext = cb.checked;
+			});
+			ctxRow.createSpan({
+				text: `Include note context${this.opts.noteTitle ? ` (${this.opts.noteTitle})` : ""}`,
+			});
+		}
+
 		// Chat thread (used when optional API key is active)
 		this.threadEl = contentEl.createDiv({ cls: "pl-ai-thread" });
 		for (const msg of this.history) {
@@ -347,7 +319,32 @@ export class GeminiAssistantModal extends Modal {
 		}
 		this.statusEl = contentEl.createDiv({ cls: "pl-ai-status pl-hidden" });
 
-		// Collapsible optional API section (tucked away, never nags!)
+		// 5. Primary action footer
+		const accountCard = contentEl.createDiv({ cls: "pl-ai-account-card" });
+		const accountActions = accountCard.createDiv({ cls: "pl-ai-account-actions" });
+		if (this.opts.imageBase64Png) {
+			const imgBtn = accountActions.createEl("button", {
+				cls: "mod-cta",
+				text: Platform.isDesktopApp ? "Copy image & open Gemini sidebar" : "Copy image & open Gemini (account) ↗",
+			});
+			imgBtn.addEventListener("click", () => {
+				const openSidebar = this.host.openSidebar ? () => this.host.openSidebar!() : undefined;
+				void handoffImageToGeminiAccount(this.opts.imageBase64Png!, openSidebar).then(() => this.close());
+			});
+		}
+		const textProBtn = accountActions.createEl("button", {
+			cls: this.opts.imageBase64Png ? "" : "mod-cta",
+			text: this.opts.imageBase64Png
+				? Platform.isDesktopApp
+					? "Copy question & image & open Gemini sidebar"
+					: "Copy question, context & image & open Gemini ↗"
+				: Platform.isDesktopApp
+					? "Copy question & open Gemini sidebar"
+					: "Copy question + context & open Gemini ↗",
+		});
+		textProBtn.addEventListener("click", () => void this.openInGoogleAiPro());
+
+		// 6. Collapsible optional API section
 		const adv = contentEl.createEl("details", { cls: "pl-ai-advanced" });
 		const advSummary = adv.createEl("summary", {
 			text: hasKey ? "Direct mode active (change API key / model)" : "Optional: direct answer in Obsidian without switching apps (API key)",

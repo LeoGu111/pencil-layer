@@ -4,9 +4,14 @@ import {
 	MAX_SCALE,
 	MIN_SCALE,
 	applyTransform,
+	cornerPoint,
+	handleRotation,
 	handleScale,
 	hitSelection,
+	hitSelectionPro,
 	isIdentity,
+	oppositeCorner,
+	rotateHandlePoint,
 	scaledSize,
 	selectInLasso,
 	strokeInLasso,
@@ -185,5 +190,91 @@ describe("selection transforms", () => {
 		expect(hitSelection(b, 50, 25, 12)).toBe("inside");
 		expect(hitSelection(b, 104, 25, 12, 6)).toBe("inside");
 		expect(hitSelection(b, 150, 25, 12, 6)).toBeNull();
+	});
+});
+
+describe("pro selection (4-corner scale + rotation)", () => {
+	it("treats zero/tiny rotation as identity and non-zero rotation as non-identity", () => {
+		expect(isIdentity({ ...IDENTITY, rot: 0 })).toBe(true);
+		expect(isIdentity({ ...IDENTITY, rot: 1e-8 })).toBe(true);
+		expect(isIdentity({ ...IDENTITY, rot: 0.1 })).toBe(false);
+	});
+
+	it("applyTransform, transformBox, and svgTransform handle rotation accurately", () => {
+		const t = { dx: 10, dy: 20, scale: 1, ox: 50, oy: 50, rot: Math.PI / 2 };
+		// Rotate (100, 50) by +90 deg around (50, 50) -> (50, 100), then translate +(10, 20) -> (60, 120).
+		const [rx, ry] = applyTransform(100, 50, t);
+		expect(rx).toBeCloseTo(60, 6);
+		expect(ry).toBeCloseTo(120, 6);
+
+		// Square [0..100, 0..100] rotated 45 deg around center (50, 50) expands its axis-aligned bbox.
+		const rot45 = { dx: 0, dy: 0, scale: 1, ox: 50, oy: 50, rot: Math.PI / 4 };
+		const halfDiag = 50 * Math.SQRT2;
+		const box = transformBox({ minX: 0, minY: 0, maxX: 100, maxY: 100 }, rot45);
+		expect(box.minX).toBeCloseTo(50 - halfDiag, 6);
+		expect(box.maxX).toBeCloseTo(50 + halfDiag, 6);
+		expect(box.minY).toBeCloseTo(50 - halfDiag, 6);
+		expect(box.maxY).toBeCloseTo(50 + halfDiag, 6);
+
+		// svgTransform emits rotate(...) when rot is non-zero and omits it when rot is 0/undefined.
+		expect(svgTransform(t)).toBe("translate(60 70) rotate(90) scale(1) translate(-50 -50) ");
+		expect(svgTransform({ dx: 10, dy: -5, scale: 1, ox: 0, oy: 0, rot: 0 })).toBe("translate(10 -5) ");
+		expect(svgTransform({ dx: 7, dy: 3, scale: 1.5, ox: 40, oy: 20, rot: 0 })).toBe(
+			"translate(47 23) scale(1.5) translate(-40 -20) ",
+		);
+	});
+
+	it("cornerPoint, oppositeCorner, rotateHandlePoint, and hitSelectionPro", () => {
+		const b = { minX: 10, minY: 20, maxX: 110, maxY: 120 };
+		expect(cornerPoint(b, "nw")).toEqual([10, 20]);
+		expect(cornerPoint(b, "ne")).toEqual([110, 20]);
+		expect(cornerPoint(b, "sw")).toEqual([10, 120]);
+		expect(cornerPoint(b, "se")).toEqual([110, 120]);
+
+		expect(oppositeCorner(b, "nw")).toEqual([110, 120]);
+		expect(oppositeCorner(b, "ne")).toEqual([10, 120]);
+		expect(oppositeCorner(b, "sw")).toEqual([110, 20]);
+		expect(oppositeCorner(b, "se")).toEqual([10, 20]);
+
+		expect(rotateHandlePoint(b, 28)).toEqual([60, -8]);
+
+		expect(hitSelectionPro(b, 60, -8, 12, 28)).toBe("rotate");
+		expect(hitSelectionPro(b, 10, 20, 12, 28)).toBe("nw");
+		expect(hitSelectionPro(b, 110, 20, 12, 28)).toBe("ne");
+		expect(hitSelectionPro(b, 10, 120, 12, 28)).toBe("sw");
+		expect(hitSelectionPro(b, 110, 120, 12, 28)).toBe("se");
+		expect(hitSelectionPro(b, 60, 70, 12, 28)).toBe("inside");
+		expect(hitSelectionPro(b, 115, 70, 12, 28, 8)).toBe("inside");
+		expect(hitSelectionPro(b, 200, 200, 12, 28, 8)).toBeNull();
+	});
+
+	it("handleRotation computes angle and snaps magnetically to 15-degree steps", () => {
+		const center = [100, 100];
+		const start = [100, 0]; // -90 deg (straight up)
+		const ptAtDeg = (deg: number): [number, number] => {
+			const rad = ((deg - 90) * Math.PI) / 180;
+			return [center[0] + 100 * Math.cos(rad), center[1] + 100 * Math.sin(rad)];
+		};
+
+		// Within 3.5 deg of 15 deg -> snaps to 15
+		const near15 = handleRotation(center, start, ptAtDeg(13));
+		expect(near15.snapped).toBe(true);
+		expect(near15.deg).toBe(15);
+		expect(near15.angle).toBeCloseTo((15 * Math.PI) / 180, 6);
+
+		// Outside tolerance -> unsnapped
+		const raw21 = handleRotation(center, start, ptAtDeg(21));
+		expect(raw21.snapped).toBe(false);
+		expect(raw21.deg).toBeCloseTo(21, 6);
+
+		// Negative angle snaps to -30 deg
+		const nearNeg30 = handleRotation(center, start, ptAtDeg(-28));
+		expect(nearNeg30.snapped).toBe(true);
+		expect(nearNeg30.deg).toBe(-30);
+
+		// Normalization into [-180, 180]
+		const wrap = handleRotation(center, start, ptAtDeg(268));
+		expect(wrap.deg).toBe(-90);
+		expect(wrap.snapped).toBe(true);
 	});
 });

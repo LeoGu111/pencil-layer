@@ -8,8 +8,11 @@
 import { getStroke } from "perfect-freehand";
 import { penStyleOf } from "./model";
 import type { Point, Stroke } from "./model";
-import { tiltWidthMultiplier } from "./penInput";
+import { shapePressure, tiltWidthMultiplier } from "./penInput";
 import { DASH_MIN_DISTANCE, curvePath, fmt, polylinePath, thinPoints } from "./smoothing";
+
+/** Broad-edge calligraphy nib angle (38° in radians). */
+export const CALLIGRAPHY_NIB_ANGLE = (38 * Math.PI) / 180;
 
 export interface PathOptions {
 	/** Added to every x (default 0). */
@@ -18,6 +21,8 @@ export interface PathOptions {
 	offsetY?: number;
 	/** Pass `false` while the stroke is still being drawn (in-progress rendering). Default true. */
 	last?: boolean;
+	/** Override automatic constant-pressure detection so live strokes don't pop mid-stroke. */
+	simulatePressure?: boolean;
 }
 
 type StrokeShape = Pick<Stroke, "tool" | "size" | "points" | "style"> & { shape?: Stroke["shape"]; tilts?: Stroke["tilts"] };
@@ -169,12 +174,174 @@ export function densifyPoints(
 	return { points: outPts, ...(outTilts ? { tilts: outTilts } : {}) };
 }
 
+function pointTangent(points: readonly Point[], index: number): [number, number] {
+	const n = points.length;
+	const p = points[index];
+	let dx = 0;
+	let dy = 0;
+	if (index > 0 && index < n - 1) {
+		dx = points[index + 1][0] - points[index - 1][0];
+		dy = points[index + 1][1] - points[index - 1][1];
+	}
+	if (dx * dx + dy * dy <= 1e-12) {
+		for (let j = index + 1; j < n; j++) {
+			const tx = points[j][0] - p[0];
+			const ty = points[j][1] - p[1];
+			if (tx * tx + ty * ty > 1e-12) {
+				dx = tx;
+				dy = ty;
+				break;
+			}
+		}
+	}
+	if (dx * dx + dy * dy <= 1e-12) {
+		for (let j = index - 1; j >= 0; j--) {
+			const tx = p[0] - points[j][0];
+			const ty = p[1] - points[j][1];
+			if (tx * tx + ty * ty > 1e-12) {
+				dx = tx;
+				dy = ty;
+				break;
+			}
+		}
+	}
+	const len = Math.hypot(dx, dy);
+	return len > 1e-6 ? [dx / len, dy / len] : [1, 0];
+}
+
+function chiselShift(tangent: [number, number], hw: number, nibX: number, nibY: number, totalLen: number): number {
+	const [tx, ty] = tangent;
+	const nx = -ty;
+	const ny = tx;
+	const sign = nibX * nx + nibY * ny >= 0 ? 1 : -1;
+	const projT = sign * (nibX * tx + nibY * ty);
+	const maxShift = Math.min(hw * 0.85, totalLen * 0.35);
+	return Math.max(-maxShift, Math.min(maxShift, projT * hw * 0.85));
+}
+
+/**
+ * Construct a smooth closed SVG outline (`outlineToPath`) directly from `(points, halfWidths)`
+ * by offsetting perpendicular normals (with rounded endcaps, or angled chisel endcaps when
+ * `nibAngleRad` is provided for broad-edge calligraphy).
+ */
+export function variableRibbonPath(
+	points: readonly Point[],
+	halfWidths: readonly number[],
+	offsetX = 0,
+	offsetY = 0,
+	nibAngleRad?: number,
+): string {
+	const n = points.length;
+	if (n === 0) return "";
+	let totalLen = 0;
+	for (let i = 1; i < n; i++) {
+		totalLen += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+	}
+	if (n === 1 || totalLen <= 1e-6) {
+		let maxHw = 0.5;
+		if (halfWidths.length > 0) {
+			maxHw = 0.15;
+			for (const w of halfWidths) {
+				if (Number.isFinite(w) && w > maxHw) maxHw = w;
+			}
+		}
+		const cx = points[0][0] + offsetX;
+		const cy = points[0][1] + offsetY;
+		const dot: number[][] = [];
+		const steps = 8;
+		const minor = nibAngleRad !== undefined ? 0.35 : 1;
+		const cosA = nibAngleRad !== undefined ? Math.cos(nibAngleRad) : 1;
+		const sinA = nibAngleRad !== undefined ? Math.sin(nibAngleRad) : 0;
+		for (let k = 0; k < steps; k++) {
+			const a = (k / steps) * Math.PI * 2;
+			const lx = Math.cos(a) * maxHw;
+			const ly = Math.sin(a) * maxHw * minor;
+			dot.push([cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA]);
+		}
+		return outlineToPath(dot);
+	}
+
+	const left: number[][] = [];
+	const right: number[][] = [];
+	const tangents: [number, number][] = [];
+	const hws: number[] = [];
+
+	for (let i = 0; i < n; i++) {
+		const [tx, ty] = pointTangent(points, i);
+		const nx = -ty;
+		const ny = tx;
+		const rawHw = halfWidths[i] ?? halfWidths[halfWidths.length - 1] ?? 0.5;
+		const hw = Math.max(0.15, Number.isFinite(rawHw) ? rawHw : 0.5);
+		const px = points[i][0] + offsetX;
+		const py = points[i][1] + offsetY;
+		tangents.push([tx, ty]);
+		hws.push(hw);
+		left.push([px + nx * hw, py + ny * hw]);
+		right.push([px - nx * hw, py - ny * hw]);
+	}
+
+	const outline: number[][] = [];
+	for (let i = 0; i < n; i++) outline.push(left[i]);
+
+	if (nibAngleRad !== undefined) {
+		const nibX = Math.cos(nibAngleRad);
+		const nibY = Math.sin(nibAngleRad);
+		const eT = tangents[n - 1];
+		const shiftEnd = chiselShift(eT, hws[n - 1], nibX, nibY, totalLen);
+		// Extend only outward (+eT) on the leading corner so dense segments never fold backward.
+		if (shiftEnd >= 0) {
+			outline.push([left[n - 1][0] + eT[0] * shiftEnd, left[n - 1][1] + eT[1] * shiftEnd]);
+		} else {
+			outline.push([right[n - 1][0] - eT[0] * shiftEnd, right[n - 1][1] - eT[1] * shiftEnd]);
+		}
+		for (let i = n - 1; i >= 0; i--) outline.push(right[i]);
+		const sT = tangents[0];
+		const shiftStart = chiselShift(sT, hws[0], nibX, nibY, totalLen);
+		// Extend only outward (-sT) on the trailing corner at stroke start.
+		if (shiftStart >= 0) {
+			outline.push([right[0][0] - sT[0] * shiftStart, right[0][1] - sT[1] * shiftStart]);
+		} else {
+			outline.push([left[0][0] + sT[0] * shiftStart, left[0][1] + sT[1] * shiftStart]);
+		}
+	} else {
+		const [ex, ey] = tangents[n - 1];
+		const eNx = -ey;
+		const eNy = ex;
+		const eCx = points[n - 1][0] + offsetX;
+		const eCy = points[n - 1][1] + offsetY;
+		const eHw = hws[n - 1];
+		for (let k = 1; k <= 3; k++) {
+			const theta = (k * Math.PI) / 4;
+			const c = Math.cos(theta);
+			const s = Math.sin(theta);
+			outline.push([eCx + (c * eNx + s * ex) * eHw, eCy + (c * eNy + s * ey) * eHw]);
+		}
+		for (let i = n - 1; i >= 0; i--) outline.push(right[i]);
+		const [sx, sy] = tangents[0];
+		const sNx = -sy;
+		const sNy = sx;
+		const sCx = points[0][0] + offsetX;
+		const sCy = points[0][1] + offsetY;
+		const sHw = hws[0];
+		for (let k = 1; k <= 3; k++) {
+			const theta = (k * Math.PI) / 4;
+			const c = Math.cos(theta);
+			const s = Math.sin(theta);
+			outline.push([sCx - (c * sNx + s * sx) * sHw, sCy - (c * sNy + s * sy) * sHw]);
+		}
+	}
+
+	return outlineToPath(outline);
+}
+
 /**
  * Stroke → SVG path `d`.
  * - Ballpoint / dashed pen (`isCenterline`): a smooth centerline (`centerlinePath`), to be rendered
  *   STROKED with `stroke-width = size`, round caps/joins (and `dashArray` for dashed), `fill: none`.
  * - Notes-style pen: perfect-freehand outline with pressure/velocity thinning and soft taper,
  *   simulating pressure when the input has none. Rendered FILLED.
+ * - Calligraphy: broad-edge nib (`CALLIGRAPHY_NIB_ANGLE`) ribbon outline. Rendered FILLED.
+ * - Tilted strokes: direct per-sample variable-width ribbon outline (no upright-prefix swelling).
  * - Highlighter: constant-width perfect-freehand outline, rendered FILLED.
  * Returns "" for a stroke with no points.
  */
@@ -195,49 +362,43 @@ export function strokeToPath(stroke: StrokeShape, opts: PathOptions = {}): strin
 		: densifyPoints(stroke.points, Math.max(4, Math.min(8, stroke.size * 2.5)), hasTilt ? rawTilts : undefined);
 	const dPts = dense.points;
 	const tilts = dense.tilts;
+	const simPressure = opts.simulatePressure ?? constantPressure(stroke.points);
 
-	if (hasTilt && tilts) {
+	if ((hasTilt && tilts) || style === "calligraphy") {
 		const usePressure = stroke.tool === "pen" && (style === "notes" || style === "pencil" || style === "calligraphy");
-		const uniform = constantPressure(dPts);
-		// Keep thinning bounded so upright/fast segments never pinch to sub-pixel fragments.
-		const thinning = style === "calligraphy" ? 0.7 : style === "marker" ? 0.25 : 0.65;
-		const baseMul = style === "marker" ? 1.85 : style === "calligraphy" ? 1.4 : 1;
-		const factors = dPts.map((p, i) => {
-			const pFactor = usePressure && !uniform ? 1 + (style === "calligraphy" ? 0.55 : 0.45) * (2 * Math.max(0.15, p[2]) - 1) : 1;
-			const tFactor = tiltWidthMultiplier(tilts[i] ?? 0, style, stroke.tool);
-			return Math.max(0.55, pFactor * tFactor);
+		const baseMul = style === "marker" ? 1.9 : style === "calligraphy" ? 1.45 : 1;
+		const baseHalfWidth = (stroke.size * baseMul) / 2;
+		const halfWidths = dPts.map((p, i) => {
+			const pFactor =
+				usePressure && !simPressure
+					? 1 + (style === "calligraphy" ? 0.55 : 0.45) * (2 * shapePressure(p[2]) - 1)
+					: 1;
+			const tFactor = hasTilt && tilts ? tiltWidthMultiplier(tilts[i] ?? 0, style, stroke.tool) : 1;
+			let nibFactor = 1;
+			if (style === "calligraphy") {
+				const [tx, ty] = pointTangent(dPts, i);
+				const tangentAngle = Math.atan2(ty, tx);
+				nibFactor = 0.26 + 0.74 * Math.abs(Math.sin(tangentAngle - CALLIGRAPHY_NIB_ANGLE));
+			}
+			return Math.max(0.15, baseHalfWidth * pFactor * tFactor * nibFactor);
 		});
-		let maxFactor = 1;
-		for (const f of factors) if (f > maxFactor) maxFactor = f;
-		const effSize = (stroke.size * baseMul * maxFactor) / (1 + thinning);
-		const pts = dPts.map((p, i) => {
-			const norm = (factors[i] / maxFactor) * (1 + thinning);
-			const effP = Math.max(0.18, Math.min(1, 0.5 + (norm - 1) / (2 * thinning)));
-			return [p[0] + offsetX, p[1] + offsetY, effP];
-		});
-		const taper = usePressure ? stroke.size * (style === "pencil" ? 1.8 : style === "calligraphy" ? 3.5 : 3) : false;
-		return outlineToPath(
-			getStroke(pts, {
-				size: effSize,
-				thinning,
-				smoothing: 0.5,
-				streamline: 0.3,
-				simulatePressure: false,
-				last,
-				start: { cap: true, ...(taper ? { taper } : {}) },
-				end: { cap: true, ...(taper ? { taper } : {}) },
-			}),
+		return variableRibbonPath(
+			dPts,
+			halfWidths,
+			offsetX,
+			offsetY,
+			style === "calligraphy" ? CALLIGRAPHY_NIB_ANGLE : undefined,
 		);
 	}
 
-	const pts = dPts.map((p) => [p[0] + offsetX, p[1] + offsetY, Math.max(0.18, p[2])]);
+	const pts = dPts.map((p) => [p[0] + offsetX, p[1] + offsetY, shapePressure(p[2])]);
 	if (stroke.tool === "highlighter") {
 		return outlineToPath(
 			getStroke(pts, {
 				size: stroke.size,
 				thinning: 0,
 				smoothing: 0.5,
-				streamline: 0.3,
+				streamline: 0.12,
 				simulatePressure: false,
 				last,
 				start: { cap: true },
@@ -251,25 +412,11 @@ export function strokeToPath(stroke: StrokeShape, opts: PathOptions = {}): strin
 				size: stroke.size * 1.9,
 				thinning: 0.14,
 				smoothing: 0.6,
-				streamline: 0.4,
+				streamline: 0.12,
 				simulatePressure: false,
 				last,
 				start: { cap: true, taper: stroke.size * 1.2 },
 				end: { cap: true, taper: stroke.size * 1.2 },
-			}),
-		);
-	}
-	if (style === "calligraphy") {
-		return outlineToPath(
-			getStroke(pts, {
-				size: stroke.size * 1.45,
-				thinning: 0.72,
-				smoothing: 0.45,
-				streamline: 0.35,
-				simulatePressure: constantPressure(stroke.points),
-				last,
-				start: { cap: false, taper: stroke.size * 3.5 },
-				end: { cap: false, taper: stroke.size * 3.5 },
 			}),
 		);
 	}
@@ -279,8 +426,8 @@ export function strokeToPath(stroke: StrokeShape, opts: PathOptions = {}): strin
 				size: stroke.size,
 				thinning: 0.5,
 				smoothing: 0.5,
-				streamline: 0.3,
-				simulatePressure: constantPressure(stroke.points),
+				streamline: 0.12,
+				simulatePressure: simPressure,
 				last,
 				start: { cap: true, taper: stroke.size * 1.8 },
 				end: { cap: true, taper: stroke.size * 1.8 },
@@ -293,8 +440,8 @@ export function strokeToPath(stroke: StrokeShape, opts: PathOptions = {}): strin
 			size: stroke.size,
 			thinning: 0.55,
 			smoothing: 0.5,
-			streamline: 0.3,
-			simulatePressure: constantPressure(stroke.points),
+			streamline: 0.12,
+			simulatePressure: simPressure,
 			last,
 			start: { cap: true, taper: stroke.size * 3 },
 			end: { cap: true, taper: stroke.size * 3 },
@@ -400,6 +547,7 @@ export function hitTestStrokeSegment(
 	radius: number,
 	offsetX = 0,
 	offsetY = 0,
+	cachedBox?: BBox,
 ): boolean {
 	const pts = stroke.points;
 	if (pts.length === 0) return false;
@@ -411,7 +559,7 @@ export function hitTestStrokeSegment(
 	const bx = x2 - offsetX;
 	const by = y2 - offsetY;
 
-	const box = bbox(pts)!;
+	const box = cachedBox ?? bbox(pts)!;
 	if (
 		Math.max(ax, bx) < box.minX - r ||
 		Math.min(ax, bx) > box.maxX + r ||

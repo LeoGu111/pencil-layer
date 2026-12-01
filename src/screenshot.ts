@@ -262,6 +262,7 @@ export class ScreenshotModal extends Modal {
 	private previewEl!: HTMLCanvasElement;
 	private cropEl!: HTMLElement;
 	private holeEl!: HTMLElement;
+	private dimsEl!: HTMLElement;
 	private statusEl!: HTMLElement;
 	private toggle!: ToggleComponent;
 	private display = 1;
@@ -289,12 +290,13 @@ export class ScreenshotModal extends Modal {
 
 		const opts = root.createDiv({ cls: "pl-shot-options" });
 		const label = opts.createEl("label", { cls: "pl-shot-toggle" });
+		label.createSpan({ text: "Include text" });
 		this.toggle = new ToggleComponent(label);
 		this.toggle.setValue(this.includeText).onChange((v) => {
 			this.includeText = v;
 			this.updateStage();
 		});
-		label.createSpan({ text: "Include text" });
+		this.dimsEl = opts.createSpan({ cls: "pl-shot-dims" });
 		this.statusEl = opts.createDiv({ cls: "pl-shot-status" });
 
 		const wrap = root.createDiv({ cls: "pl-shot-stage" });
@@ -343,13 +345,13 @@ export class ScreenshotModal extends Modal {
 			});
 			return b;
 		};
+		btn("x", "Discard", () => this.close(), "pl-shot-discard");
 		if (canShareFiles()) {
 			btn("share", Platform.isIosApp || Platform.isMobile ? "Share / Save to Photos" : "Share", () => this.share());
 		}
 		if (canCopyImage()) btn("copy", "Copy image", () => this.copy());
 		btn("download", "Save to vault", () => void this.save(false));
 		btn("image-plus", "Insert into note", () => void this.save(true), "mod-cta");
-		btn("x", "Discard", () => this.close());
 	}
 
 	// ----- stage / preview ---------------------------------------------------------------------
@@ -434,6 +436,8 @@ export class ScreenshotModal extends Modal {
 			st.width = `${c.w * s}px`;
 			st.height = `${c.h * s}px`;
 		}
+		const { sw, sh } = cropPixels(c, this.src.stage, this.scale);
+		this.dimsEl?.setText(`${sw} × ${sh} px`);
 	}
 
 	// ----- crop dragging -----------------------------------------------------------------------

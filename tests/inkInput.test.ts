@@ -120,6 +120,7 @@ function makeGuideEditor(initialSettings: Partial<PencilSettings> = {}) {
 	};
 	flushMeasure();
 	const findByAttr = (name: string, value: string) => elements.find((el) => el.attrs[name] === value)!;
+	const findByClass = (cls: string) => elements.find((el) => (el.attrs["class"] ?? "").split(/\s+/).includes(cls))!;
 	const dispatchOn = (el: TestElement, type: string, pointerId: number, clientX: number, clientY: number, pointerType = "touch") =>
 		el.dispatchEvent(
 			Object.assign(new Event(type, { cancelable: type !== "pointercancel" && type !== "lostpointercapture" }), {
@@ -139,11 +140,11 @@ function makeGuideEditor(initialSettings: Partial<PencilSettings> = {}) {
 		getSettings: () => currentSettings,
 		flushMeasure,
 		dispatchOn,
-		guideOutline: elements[11],
-		guideLabels: elements[13],
+		guideOutline: findByClass("pl-set-square"),
+		guideLabels: findByClass("pl-guide-readout-group"),
 		guideGrip: findByAttr("aria-label", "Move guide"),
 		guideRotateGrip: findByAttr("aria-label", "Rotate or resize guide"),
-		guideResetBtn: elements[16],
+		guideResetBtn: findByClass("pl-guide-reset"),
 	};
 }
 
@@ -297,8 +298,8 @@ describe("free drawing without Ink spaces", () => {
 		expect(tilted.tilts).toBeDefined();
 		expect(tilted.tilts!.length).toBe(tilted.points.length);
 		expect(Math.max(...tilted.tilts!)).toBeGreaterThan(0.6);
-		// Final point preserves last contact pressure rather than dropping to 0.5 on pointerup.
-		expect(tilted.points[tilted.points.length - 1][2]).toBe(0.8);
+		// Final point preserves last contact pressure rather than dropping to 0.5 on pointerup (smoothed from 0.7 toward 0.8 -> 0.735).
+		expect(tilted.points[tilted.points.length - 1][2]).toBeCloseTo(0.735, 3);
 	});
 
 	it("routes double-tap to custom doubleTapAction when configured", () => {
@@ -713,7 +714,7 @@ describe("free drawing without Ink spaces", () => {
 		currentZoom = 2;
 		ink.setZoom(2);
 		pendingMeasure!.write(pendingMeasure!.read(view as unknown as EditorView));
-		const endLabelAt2x = guideChildren.find((c) => (c as unknown as { textContent?: string }).textContent?.includes("End of page 1"));
+		const endLabelAt2x = guideChildren.find((c) => (c as unknown as { textContent?: string }).textContent?.includes("Page 2"));
 		expect(endLabelAt2x).toBeDefined();
 		const labelXCalls2x = endLabelAt2x!.setAttribute.mock.calls.filter(([k]) => k === "x").map(([, v]) => Number(v));
 		// Must be placed inside the 360px visible unzoomed width (~352), NOT at 710 (which assumed 800 unzoomed px).

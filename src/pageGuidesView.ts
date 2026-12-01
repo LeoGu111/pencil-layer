@@ -1,12 +1,13 @@
 /**
- * Editor page boundary guides (A4/A3/Letter) and dynamic bottom canvas room controller.
+ * Editor page boundary guides (A4/A3/Letter), calibrated paper pattern templates, and dynamic
+ * bottom canvas room controller.
  */
 import type { EditorView } from "@codemirror/view";
 import { docOf, svgEl } from "./dom";
 import type { BBox } from "./geometry";
-import { PX_PER_CM } from "./geometryGuide";
 import type { InkFile, Stroke } from "./model";
 import { buildPageGuideLayout, computeCanvasBottomPadding, PageGuideFormat } from "./pageGuides";
+import { PaperTemplate, paperPatternSpec } from "./paperTemplate";
 import type { PencilSettings } from "./settings";
 
 export interface PageGuideGeometry {
@@ -18,6 +19,55 @@ export interface PageGuideGeometry {
 }
 
 const GUIDE_TOP_LABEL_CLEARANCE = 16;
+
+function appendPaperPattern(
+	doc: Document,
+	group: SVGGElement,
+	template: Exclude<PaperTemplate, "none">,
+	x: number,
+	y: number,
+	width: number,
+	height: number,
+): void {
+	if (width <= 0 || height <= 0) return;
+	const spec = paperPatternSpec(template);
+	const patId = `pl-paper-ed-${template}`;
+	const defs = svgEl(doc, "defs");
+	const pat = svgEl(doc, "pattern");
+	pat.setAttribute("id", patId);
+	pat.setAttribute("width", String(spec.width));
+	pat.setAttribute("height", String(spec.height));
+	pat.setAttribute("patternUnits", "userSpaceOnUse");
+
+	if (spec.kind === "dots") {
+		const dot = svgEl(doc, "circle", "pl-paper-dot");
+		dot.setAttribute("cx", String(spec.width / 2));
+		dot.setAttribute("cy", String(spec.height / 2));
+		dot.setAttribute("r", String(spec.dotRadius ?? 1));
+		pat.appendChild(dot);
+	} else if (spec.kind === "grid") {
+		const path = svgEl(doc, "path", "pl-paper-line");
+		path.setAttribute("d", `M ${spec.width} 0 L 0 0 0 ${spec.height}`);
+		path.setAttribute("fill", "none");
+		pat.appendChild(path);
+	} else {
+		const path = svgEl(doc, "path", "pl-paper-line");
+		path.setAttribute("d", `M 0 ${spec.height} H ${spec.width}`);
+		path.setAttribute("fill", "none");
+		pat.appendChild(path);
+	}
+
+	defs.appendChild(pat);
+	group.appendChild(defs);
+
+	const rect = svgEl(doc, "rect", "pl-paper-pattern");
+	rect.setAttribute("x", String(x));
+	rect.setAttribute("y", String(y));
+	rect.setAttribute("width", String(width));
+	rect.setAttribute("height", String(height));
+	rect.setAttribute("fill", `url(#${patId})`);
+	group.appendChild(rect);
+}
 
 export class PageGuidesController {
 	readonly group: SVGGElement;
@@ -94,7 +144,12 @@ export class PageGuidesController {
 		}
 	}
 
-	render(fmt: PageGuideFormat, geo: PageGuideGeometry, effectiveScaleX = 1): void {
+	render(
+		fmt: PageGuideFormat,
+		geo: PageGuideGeometry,
+		effectiveScaleX = 1,
+		paperTemplate: PaperTemplate = "none",
+	): void {
 		const sd = this.view.scrollDOM;
 		const doc = docOf(this.view);
 		const sRect = typeof sd.getBoundingClientRect === "function" ? sd.getBoundingClientRect() : null;
@@ -104,11 +159,20 @@ export class PageGuidesController {
 		const leftMargin = Math.max(0, Math.round(geo.left));
 		const startKey = Math.round(geo.guideStartY);
 		const labelAbove = geo.guideRoomAbove >= GUIDE_TOP_LABEL_CLEARANCE;
-		const key = `${fmt}:${Math.round(geo.width)}x${Math.round(geo.height)}:${visW}:${leftMargin}:${startKey}:${labelAbove ? 1 : 0}`;
+		const key = `${fmt}:${paperTemplate}:${Math.round(geo.width)}x${Math.round(geo.height)}:${visW}:${leftMargin}:${startKey}:${labelAbove ? 1 : 0}`;
 		if (key === this.pageGuideKey) return;
 		this.pageGuideKey = key;
 		this.group.replaceChildren();
 		const layout = buildPageGuideLayout(fmt, geo.width, geo.height, Math.max(200, visW - leftMargin), geo.guideStartY);
+
+		if (paperTemplate !== "none") {
+			const patX = layout ? layout.paperLeftX : 0;
+			const patY = layout ? layout.startY : Math.min(0, geo.guideStartY);
+			const patW = layout ? layout.paperRightX - layout.paperLeftX : geo.width;
+			const patH = layout ? layout.totalHeight : Math.max(0, geo.height - patY);
+			appendPaperPattern(doc, this.group, paperTemplate, patX, patY, patW, patH);
+		}
+
 		if (!layout) return;
 		const startY = layout.startY;
 		const endY = layout.endY;
@@ -153,8 +217,6 @@ export class PageGuidesController {
 		addLine("pl-guide-line pl-guide-print-margin", 0, startY, 0, endY);
 		addLine("pl-guide-line pl-guide-print-margin", sheetW, startY, sheetW, endY);
 
-		const paperWCm = Math.round((layout.paperWidth / PX_PER_CM) * 10) / 10;
-		const marginCm = Math.round((layout.marginPx / PX_PER_CM) * 10) / 10;
 		const topLabel = svgEl(doc, "text", "pl-guide-label");
 		if (labelAbove) {
 			topLabel.setAttribute("x", "8");
@@ -164,18 +226,11 @@ export class PageGuidesController {
 			topLabel.setAttribute("y", String(startY + 14));
 			topLabel.setAttribute("text-anchor", "end");
 		}
-		topLabel.textContent = `${layout.metrics.label} (${paperWCm} cm · margin ${marginCm} cm) · Page 1`;
+		topLabel.textContent = `${layout.metrics.label} · Page 1`;
 		this.group.appendChild(topLabel);
 
 		layout.horizontalBreaks.forEach((y, idx) => {
 			addLine("pl-guide-line pl-guide-break", paperLeft, y, paperRight, y);
-
-			const label = svgEl(doc, "text", "pl-guide-label");
-			label.setAttribute("x", String(layout.labelRightX));
-			label.setAttribute("y", String(Math.max(startY + 14, y - 6)));
-			label.setAttribute("text-anchor", "end");
-			label.textContent = `${layout.metrics.label} · End of page ${idx + 1}`;
-			this.group.appendChild(label);
 
 			const nextLabel = svgEl(doc, "text", "pl-guide-label");
 			nextLabel.setAttribute("x", "8");

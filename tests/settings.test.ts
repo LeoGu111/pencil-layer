@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	DEFAULT_GEMINI_MODEL,
 	DEFAULT_MATH_AUTO_DELAY_MS,
+	DEFAULT_PEN_FAVORITES,
 	DEFAULT_PEN_WIDTHS,
 	DEFAULT_SYNCED,
 	GEMINI_MODELS,
@@ -20,6 +21,7 @@ import {
 	sanitizeHoldMs,
 	sanitizeLocal,
 	sanitizeMathAutoDelayMs,
+	sanitizePenFavorites,
 	needsLocalMigration,
 	resolveGeminiApiKey,
 	sanitizeSynced,
@@ -541,5 +543,59 @@ describe("Apple Pencil feel, tilt & gestures settings", () => {
 				mathApiKey: "  AIza-math-gemini  ",
 			}),
 		).toBe("AIza-math-gemini");
+	});
+
+	it("sanitizes synced penFavorites (1..4 presets) and defaults cleanly", () => {
+		expect(DEFAULT_SYNCED.penFavorites).toEqual(DEFAULT_PEN_FAVORITES);
+		expect(sanitizeSynced(null).penFavorites).toEqual(DEFAULT_PEN_FAVORITES);
+
+		// Empty or >4 arrays fall back to defaults
+		expect(sanitizePenFavorites([])).toEqual(DEFAULT_PEN_FAVORITES);
+		expect(
+			sanitizePenFavorites([
+				DEFAULT_PEN_FAVORITES[0],
+				DEFAULT_PEN_FAVORITES[1],
+				DEFAULT_PEN_FAVORITES[2],
+				DEFAULT_PEN_FAVORITES[3],
+				{ id: "fav-5", label: "Extra", feel: "ball", color: "ink", width: 1 },
+			]),
+		).toEqual(DEFAULT_PEN_FAVORITES);
+
+		// Valid 2-item array sanitizes individual invalid fields safely
+		const custom = sanitizeSynced({
+			penFavorites: [
+				{ id: "c1", label: "  My Note  ", feel: "calligraphy", color: "#007355", width: 3.24 },
+				{ id: "", label: "   ", feel: "crayon", color: "#123456", width: -5 },
+			],
+		}).penFavorites;
+		expect(custom).toEqual([
+			{ id: "c1", label: "My Note", feel: "calligraphy", color: "#007355", width: 3.2 },
+			{
+				id: DEFAULT_PEN_FAVORITES[1].id,
+				label: DEFAULT_PEN_FAVORITES[1].label,
+				feel: DEFAULT_PEN_FAVORITES[1].feel,
+				color: DEFAULT_PEN_FAVORITES[1].color,
+				width: DEFAULT_PEN_FAVORITES[1].width,
+			},
+		]);
+		expect(Object.keys(splitPatch({ penFavorites: [...DEFAULT_PEN_FAVORITES] }).local)).toEqual([]);
+	});
+
+	it("stores per-device paperTemplate and includePaperInPdf cleanly in local storage", () => {
+		expect(defaultLocal(false)).toMatchObject({ paperTemplate: "none", includePaperInPdf: true });
+		expect(defaultLocal(true)).toMatchObject({ paperTemplate: "none", includePaperInPdf: true });
+
+		expect(sanitizeLocal({ paperTemplate: "grid", includePaperInPdf: false }, true)).toMatchObject({
+			paperTemplate: "grid",
+			includePaperInPdf: false,
+		});
+		expect(sanitizeLocal({ paperTemplate: "invalid", includePaperInPdf: "yes" }, false)).toMatchObject({
+			paperTemplate: "none",
+			includePaperInPdf: true,
+		});
+
+		const { local, synced } = splitPatch({ paperTemplate: "ruled", includePaperInPdf: false });
+		expect(local).toEqual({ paperTemplate: "ruled", includePaperInPdf: false });
+		expect(synced).toEqual({});
 	});
 });

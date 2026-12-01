@@ -1,10 +1,11 @@
 /**
  * Page zoom controller for `InkView`: manages `.cm-sizer` / `.cm-content` CSS zoom, scroll-anchor
- * math, two-finger pinch-to-zoom, Ctrl/Cmd+Wheel zoom, the zoom spacer, and the floating `% · ↺`
- * reset badge.
+ * math, two-finger pinch-to-zoom, Ctrl/Cmd+Wheel zoom, the zoom spacer, and the interactive frosted
+ * Zoom HUD (`% · ↺` pill + expandable quick-action mini-bar).
  */
 import type { EditorView } from "@codemirror/view";
-import { computedStyleOf } from "./dom";
+import { setIcon } from "obsidian";
+import { computedStyleOf, winOf } from "./dom";
 import { blockStylusTouch, onTap } from "./tap";
 import {
 	PinchActivation,
@@ -13,6 +14,7 @@ import {
 	ZOOM_STEP,
 	clampZoom,
 	distanceBetween,
+	fitPageZoom,
 	formatZoomPercent,
 	midpoint,
 	pinchScale,
@@ -34,7 +36,13 @@ export interface ZoomHost {
 	onZoomApplied(): void;
 	onZoomNeedsRender(): void;
 	hasPageGuide?: () => boolean;
+	getSheetWidth?: () => number | null;
+	canStartPinch?: (t1: Touch, t2: Touch) => boolean;
 }
+
+const HUD_AUTO_COLLAPSE_MS = 3500;
+const DOUBLE_TAP_MS = 320;
+const PINCH_DEADBAND = 0.05;
 
 export class ZoomController {
 	private zoom = 1;
@@ -44,6 +52,11 @@ export class ZoomController {
 	private lastZoomMarginLeft: number | null = null;
 	private zoomSpacer: HTMLElement | null = null;
 	private zoomBadge: HTMLElement | null = null;
+	private zoomPctEl: HTMLElement | null = null;
+	private zoomBarEl: HTMLElement | null = null;
+	private hudExpanded = false;
+	private hudTimer: number | null = null;
+	private lastPillTapAt = 0;
 	private pinch: {
 		activation: PinchActivation;
 		startZoom: number;
@@ -104,8 +117,17 @@ export class ZoomController {
 		this.setZoom(1);
 	}
 
+	fitPage(sheetWidth?: number): void {
+		const viewportW = this.view.scrollDOM.clientWidth || 0;
+		const targetW = sheetWidth ?? this.host.getSheetWidth?.() ?? this.host.getOverlayGeo()?.width ?? 0;
+		if (viewportW <= 0 || targetW <= 0) return;
+		this.setZoom(fitPageZoom(viewportW, targetW));
+	}
+
 	resetForNote(): void {
 		this.pinch = null;
+		this.clearHudTimer();
+		this.hudExpanded = false;
 		if (this.zoom !== 1 || this.zoomBaseSizerWidth !== null || this.zoomSpacer || this.zoomBadge) {
 			this.resetZoomDom();
 			this.updateSpacer(null);
@@ -176,6 +198,7 @@ export class ZoomController {
 	}
 
 	syncMargin(): void {
+		if (this.zoomBadge?.isConnected) this.positionBadge();
 		if (this.zoom === 1) return;
 		const sizer = this.sizerEl ?? this.zoomTargetEl();
 		if (!sizer) return;
@@ -256,12 +279,18 @@ export class ZoomController {
 	/** Handle two-finger pinch-to-zoom + focal-point pan; returns true if the touch event was consumed. */
 	handleTouchPinch(e: TouchEvent, direct: readonly { x: number; y: number }[]): boolean {
 		if (direct.length === 2) {
-			if (e.cancelable) e.preventDefault();
 			const dist = distanceBetween(direct[0], direct[1]);
 			const mid = midpoint(direct[0], direct[1]);
 			if (e.type === "touchstart" || !this.pinch) {
+				if (this.host.canStartPinch && e.touches.length >= 2) {
+					if (!this.host.canStartPinch(e.touches[0], e.touches[1])) {
+						this.pinch = null;
+						return false;
+					}
+				}
+				if (e.cancelable) e.preventDefault();
 				this.pinch = {
-					activation: new PinchActivation(dist, 0.03),
+					activation: new PinchActivation(dist, PINCH_DEADBAND),
 					startZoom: this.zoom,
 					prevMid: mid,
 					lastZoom: this.zoom,
@@ -275,6 +304,8 @@ export class ZoomController {
 				this.setZoom(nextZoom, mid, this.pinch.prevMid);
 				this.pinch.prevMid = mid;
 				this.pinch.lastZoom = nextZoom;
+			} else if (e.cancelable) {
+				e.preventDefault();
 			}
 			return true;
 		}
@@ -293,12 +324,40 @@ export class ZoomController {
 	}
 
 	destroy(): void {
+		this.clearHudTimer();
+		this.hudExpanded = false;
 		this.resetZoomDom();
 		this.zoomSpacer?.remove();
 		this.zoomSpacer = null;
 		this.zoomBadge?.remove();
 		this.zoomBadge = null;
+		this.zoomPctEl = null;
+		this.zoomBarEl = null;
 		this.pinch = null;
+	}
+
+	private clearHudTimer(): void {
+		if (this.hudTimer !== null) {
+			winOf(this.view).clearTimeout(this.hudTimer);
+			this.hudTimer = null;
+		}
+	}
+
+	private armHudTimer(): void {
+		this.clearHudTimer();
+		this.hudTimer = winOf(this.view).setTimeout(() => {
+			this.hudTimer = null;
+			this.setHudExpanded(false);
+		}, HUD_AUTO_COLLAPSE_MS);
+	}
+
+	private setHudExpanded(open: boolean): void {
+		this.hudExpanded = open;
+		this.clearHudTimer();
+		this.zoomBadge?.classList.toggle("is-expanded", open);
+		this.zoomBarEl?.classList.toggle("pl-hidden", !open);
+		if (open) this.armHudTimer();
+		this.positionBadge();
 	}
 
 	private applyZoomDom(): void {
@@ -386,24 +445,101 @@ export class ZoomController {
 		this.svg.setCssProps({ transform: "" });
 	}
 
+	private positionBadge(): void {
+		const b = this.zoomBadge;
+		if (!b || !b.isConnected) return;
+		const leaf = b.parentElement;
+		if (!leaf || !leaf.children) return;
+		const children = Array.from(leaf.children);
+		const findDirectChild = (cls: string): HTMLElement | null => {
+			for (const c of children) {
+				if (c.classList?.contains(cls)) return c as HTMLElement;
+			}
+			return null;
+		};
+		const header = findDirectChild("view-header");
+		const headerBottom = header && header.offsetHeight > 0 ? header.offsetTop + header.offsetHeight : 0;
+		let top = headerBottom > 0 ? headerBottom + 8 : 12;
+		const mathBar = findDirectChild("pl-math-bar");
+		if (mathBar && mathBar.isConnected && !mathBar.classList.contains("pl-hidden")) {
+			const mTop = parseFloat(mathBar.style.top) || mathBar.offsetTop || 0;
+			const mBottom = mTop + (mathBar.offsetHeight || 48);
+			const leafW = leaf.clientWidth || 0;
+			const mWidth = mathBar.offsetWidth || 320;
+			const bWidth = b.offsetWidth || 104;
+			const mathRight = leafW > 0 ? (leafW + mWidth) / 2 : Infinity;
+			const badgeLeft = leafW > 0 ? leafW - 14 - bWidth : 0;
+			if (leafW <= 0 || badgeLeft < mathRight + 8) {
+				const bHeight = b.offsetHeight || 32;
+				if (top < mBottom + 8 && top + bHeight + 8 > mTop) {
+					top = mBottom + 8;
+				}
+			}
+		}
+		b.style.top = `${Math.round(top)}px`;
+	}
+
 	private updateBadge(): void {
 		if (Math.abs(this.zoom - 1) < 0.005) {
+			this.clearHudTimer();
+			this.hudExpanded = false;
 			this.zoomBadge?.remove();
 			this.zoomBadge = null;
+			this.zoomPctEl = null;
+			this.zoomBarEl = null;
 			return;
 		}
 		const leaf = this.view.scrollDOM.closest?.<HTMLElement>(".workspace-leaf-content") ?? null;
 		if (!leaf || typeof leaf.createDiv !== "function") return;
 		if (!this.zoomBadge || !this.zoomBadge.isConnected) {
-			const b = leaf.createDiv({ cls: "pl-zoom-badge", attr: { role: "button", "aria-label": "Reset zoom to 100%" } });
+			const b = leaf.createDiv({ cls: "pl-zoom-badge" });
 			b.addEventListener("pointerdown", (e) => {
 				e.preventDefault();
 				e.stopPropagation();
 			});
 			blockStylusTouch(b);
-			onTap(b, () => this.resetZoom());
+
+			const pill = b.createEl("button", {
+				cls: "pl-zoom-pill",
+				attr: { type: "button", "aria-label": "Zoom controls (double-tap to reset to 100%)" },
+			});
+			this.zoomPctEl = pill.createSpan({ cls: "pl-zoom-pct" });
+			setIcon(pill.createSpan({ cls: "pl-zoom-reset-icon" }), "rotate-ccw");
+			onTap(pill, () => {
+				const now = performance.now();
+				if (now - this.lastPillTapAt <= DOUBLE_TAP_MS) {
+					this.lastPillTapAt = 0;
+					this.setHudExpanded(false);
+					this.resetZoom();
+					return;
+				}
+				this.lastPillTapAt = now;
+				this.setHudExpanded(!this.hudExpanded);
+			});
+
+			const bar = b.createDiv({ cls: "pl-zoom-controls pl-hidden" });
+			const addHudBtn = (text: string, label: string, run: () => void, autoCollapse = false) => {
+				const btn = bar.createEl("button", {
+					cls: "pl-zoom-hud-btn",
+					text,
+					attr: { type: "button", "aria-label": label },
+				});
+				onTap(btn, () => {
+					run();
+					if (autoCollapse) this.setHudExpanded(false);
+					else if (this.hudExpanded) this.armHudTimer();
+				});
+			};
+			addHudBtn("−", "Zoom out", () => this.zoomOut());
+			addHudBtn("Fit", "Fit page width", () => this.fitPage());
+			addHudBtn("100%", "Reset zoom to 100%", () => this.resetZoom(), true);
+			addHudBtn("150%", "Zoom to 150%", () => this.setZoom(1.5));
+			addHudBtn("+", "Zoom in", () => this.zoomIn());
+
 			this.zoomBadge = b;
+			this.zoomBarEl = bar;
 		}
-		this.zoomBadge.setText(`${formatZoomPercent(this.zoom)} · ↺`);
+		this.zoomPctEl?.setText(formatZoomPercent(this.zoom));
+		this.positionBadge();
 	}
 }

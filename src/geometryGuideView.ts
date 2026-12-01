@@ -1,6 +1,7 @@
 /**
  * Interactive geometry guides controller (Straight Ruler / Lineal, 45° Set Square / Geodreieck,
- * and Compass / Zirkel): SVG rendering, drag/rotate/radius grips, and 2-finger pinch/rotate physics.
+ * and Compass / Zirkel): transform-based SVG rendering, differentiated ticks, counter-rotated
+ * labels, readout pill with snap feedback, and 2-finger pinch/rotate physics.
  */
 import type { EditorView } from "@codemirror/view";
 import { docOf, isDomNode, svgEl } from "./dom";
@@ -10,6 +11,7 @@ import {
 	PX_PER_MM,
 	RULER_HALF_LENGTH,
 	RULER_HALF_THICKNESS,
+	normalizeDegrees,
 	rulerGeometry,
 	setSquareEdges,
 	snapGuideAngle,
@@ -27,15 +29,52 @@ export interface GeometryGuideHost {
 	effectiveScaleY(): number;
 }
 
+type GuideKind = "none" | "ruler" | "setSquare" | "compass";
+
+interface LabelItem {
+	el: SVGTextElement;
+	x: number;
+	y: number;
+}
+
+const MOVE_ICON_PATH =
+	"M 0 -7 L 0 7 M -7 0 L 7 0 M -2.5 -4.5 L 0 -7 L 2.5 -4.5 M -2.5 4.5 L 0 7 L 2.5 4.5 M -4.5 -2.5 L -7 0 L -4.5 2.5 M 4.5 -2.5 L 7 0 L 4.5 2.5";
+const ROTATE_ICON_PATH = "M -4.5 -3.5 A 5.5 5.5 0 1 1 -5.5 1.5 M -5.5 -5.5 L -4.5 -2.5 L -1.5 -3.5";
+const RADIUS_ICON_PATH = "M -6 0 L 6 0 M -3.5 -2.5 L -6 0 L -3.5 2.5 M 3.5 -2.5 L 6 0 L 3.5 2.5";
+const RESET_ICON_PATH = "M -4.5 -2 A 5 5 0 1 1 -5 1.5 M -5 -4.5 L -4.5 -1.5 L -1.5 -2";
+const CLOSE_ICON_PATH = "M -4.5 -4.5 L 4.5 4.5 M 4.5 -4.5 L -4.5 4.5";
+
+function isMultipleOf15(deg: number): boolean {
+	const norm = normalizeDegrees(deg);
+	return Math.abs(norm - Math.round(norm / 15) * 15) < 0.5;
+}
+
 export class GeometryGuideController {
 	readonly group: SVGGElement;
+	private readonly bodyGroup: SVGGElement;
 	private readonly outline: SVGPathElement;
-	private readonly ticks: SVGPathElement;
+	private readonly ticksMinor: SVGPathElement;
+	private readonly ticksMid: SVGPathElement;
+	private readonly ticksMajor: SVGPathElement;
 	private readonly labels: SVGGElement;
-	private readonly grip: SVGCircleElement;
-	private readonly rotateGrip: SVGCircleElement;
+	private readonly readoutGroup: SVGGElement;
+	private readonly readoutPill: SVGRectElement;
+	private readonly readoutText: SVGTextElement;
+	private readonly snapBadgeGroup: SVGGElement;
+	private readonly snapBadgePill: SVGRectElement;
+	private readonly snapBadgeText: SVGTextElement;
+	private readonly grip: SVGGElement;
+	private readonly rotateGrip: SVGGElement;
+	private readonly rotateIcon: SVGPathElement;
 	private readonly resetBtn: SVGGElement;
 	private readonly closeBtn: SVGGElement;
+
+	private builtKey = "";
+	private cmLabels: LabelItem[] = [];
+	private readoutPos: XY = [0, 0];
+	private snapBadgePos: XY = [0, -40];
+	private snapActive = false;
+	private snapLengthCm: number | undefined;
 
 	private origin: XY | null = null;
 	private drag:
@@ -54,17 +93,61 @@ export class GeometryGuideController {
 	) {
 		const doc = docOf(view);
 		this.group = svgEl(doc, "g", "pl-guide-tool pl-hidden");
+		this.bodyGroup = svgEl(doc, "g", "pl-guide-body");
 		this.outline = svgEl(doc, "path", "pl-set-square");
-		this.ticks = svgEl(doc, "path", "pl-guide-ticks");
+		this.ticksMinor = svgEl(doc, "path", "pl-guide-ticks pl-guide-ticks-minor");
+		this.ticksMid = svgEl(doc, "path", "pl-guide-ticks pl-guide-ticks-mid");
+		this.ticksMajor = svgEl(doc, "path", "pl-guide-ticks pl-guide-ticks-major");
 		this.labels = svgEl(doc, "g", "pl-guide-labels");
-		this.grip = svgEl(doc, "circle", "pl-set-square-grip");
-		this.grip.setAttribute("r", "14");
+
+		this.readoutGroup = svgEl(doc, "g", "pl-guide-readout-group");
+		this.readoutPill = svgEl(doc, "rect", "pl-guide-readout-pill");
+		this.readoutPill.setAttribute("height", "22");
+		this.readoutPill.setAttribute("rx", "11");
+		this.readoutPill.setAttribute("y", "-11");
+		this.readoutText = svgEl(doc, "text", "pl-guide-readout");
+		this.readoutText.setAttribute("x", "0");
+		this.readoutText.setAttribute("y", "0");
+		this.readoutText.setAttribute("text-anchor", "middle");
+		this.readoutText.setAttribute("dominant-baseline", "central");
+		this.readoutGroup.append(this.readoutPill, this.readoutText);
+
+		this.snapBadgeGroup = svgEl(doc, "g", "pl-guide-snap-badge pl-hidden");
+		this.snapBadgePill = svgEl(doc, "rect", "pl-guide-readout-pill pl-guide-snap-pill");
+		this.snapBadgePill.setAttribute("height", "22");
+		this.snapBadgePill.setAttribute("rx", "11");
+		this.snapBadgePill.setAttribute("x", "-32");
+		this.snapBadgePill.setAttribute("y", "-11");
+		this.snapBadgePill.setAttribute("width", "64");
+		this.snapBadgeText = svgEl(doc, "text", "pl-guide-readout pl-guide-snap-text");
+		this.snapBadgeText.setAttribute("x", "0");
+		this.snapBadgeText.setAttribute("y", "0");
+		this.snapBadgeText.setAttribute("text-anchor", "middle");
+		this.snapBadgeText.setAttribute("dominant-baseline", "central");
+		this.snapBadgeGroup.append(this.snapBadgePill, this.snapBadgeText);
+
+		this.grip = svgEl(doc, "g", "pl-guide-grip");
 		this.grip.setAttribute("aria-label", "Move guide");
-		this.rotateGrip = svgEl(doc, "circle", "pl-guide-rotate-grip");
-		this.rotateGrip.setAttribute("r", "13");
+		const gripHit = svgEl(doc, "circle", "pl-guide-hit");
+		gripHit.setAttribute("r", "22");
+		const gripCircle = svgEl(doc, "circle", "pl-set-square-grip");
+		gripCircle.setAttribute("r", "14");
+		const gripIcon = svgEl(doc, "path", "pl-guide-grip-icon");
+		gripIcon.setAttribute("d", MOVE_ICON_PATH);
+		this.grip.append(gripHit, gripCircle, gripIcon);
+
+		this.rotateGrip = svgEl(doc, "g", "pl-guide-rotate-grip-wrap");
 		this.rotateGrip.setAttribute("aria-label", "Rotate or resize guide");
-		this.resetBtn = svgEl(doc, "g", "pl-guide-action pl-guide-reset");
-		this.closeBtn = svgEl(doc, "g", "pl-guide-action pl-guide-close");
+		const rotHit = svgEl(doc, "circle", "pl-guide-hit");
+		rotHit.setAttribute("r", "22");
+		const rotCircle = svgEl(doc, "circle", "pl-guide-rotate-grip");
+		rotCircle.setAttribute("r", "14");
+		this.rotateIcon = svgEl(doc, "path", "pl-guide-rotate-icon");
+		this.rotateIcon.setAttribute("d", ROTATE_ICON_PATH);
+		this.rotateGrip.append(rotHit, rotCircle, this.rotateIcon);
+
+		this.resetBtn = this.buildActionGroup(doc, "pl-guide-action pl-guide-reset", RESET_ICON_PATH);
+		this.closeBtn = this.buildActionGroup(doc, "pl-guide-action pl-guide-close", CLOSE_ICON_PATH);
 
 		for (const el of [this.outline, this.grip]) {
 			el.addEventListener("pointerdown", this.onDown);
@@ -80,15 +163,33 @@ export class GeometryGuideController {
 		}
 		this.resetBtn.addEventListener("pointerdown", this.onResetDown);
 		this.closeBtn.addEventListener("pointerdown", this.onCloseDown);
-		this.group.append(
+
+		this.bodyGroup.append(
 			this.outline,
-			this.ticks,
+			this.ticksMinor,
+			this.ticksMid,
+			this.ticksMajor,
 			this.labels,
+			this.readoutGroup,
+			this.snapBadgeGroup,
 			this.grip,
 			this.rotateGrip,
 			this.resetBtn,
 			this.closeBtn,
 		);
+		this.group.appendChild(this.bodyGroup);
+	}
+
+	private buildActionGroup(doc: Document, cls: string, iconPath: string): SVGGElement {
+		const g = svgEl(doc, "g", cls);
+		const hit = svgEl(doc, "circle", "pl-guide-hit");
+		hit.setAttribute("r", "22");
+		const bg = svgEl(doc, "circle", "pl-guide-action-bg");
+		bg.setAttribute("r", "14");
+		const icon = svgEl(doc, "path", "pl-guide-action-icon");
+		icon.setAttribute("d", iconPath);
+		g.append(hit, bg, icon);
+		return g;
 	}
 
 	destroy(): void {
@@ -96,6 +197,7 @@ export class GeometryGuideController {
 		this.drag = null;
 		this.pinchStart = null;
 		this.touches.clear();
+		this.setSnapPreview(false);
 		for (const el of [this.outline, this.grip]) {
 			el.removeEventListener("pointerdown", this.onDown);
 			el.removeEventListener("pointermove", this.onMove);
@@ -132,6 +234,14 @@ export class GeometryGuideController {
 		return this.draft?.compassRadius ?? settings.compassRadius;
 	}
 
+	setSnapPreview(active: boolean, lengthCm?: number): void {
+		this.snapActive = active;
+		this.snapLengthCm = lengthCm;
+		this.group.classList.toggle("is-snapping", active);
+		this.outline.classList.toggle("is-snapping", active);
+		this.syncSnapBadge();
+	}
+
 	private commitDraft(): void {
 		const draft = this.draft;
 		if (!draft) return;
@@ -147,6 +257,7 @@ export class GeometryGuideController {
 			this.drag = null;
 			this.pinchStart = null;
 			this.touches.clear();
+			this.setSnapPreview(false);
 			return;
 		}
 		if (!this.origin) {
@@ -174,13 +285,18 @@ export class GeometryGuideController {
 		) {
 			return true;
 		}
-		// Let Apple Pencil (`pen`) draw cleanly right along/over the ruler edge instead of accidentally
-		// dragging the ruler body; fingers and mouse still drag/rotate the ruler body directly.
 		if (target === this.outline) {
 			return pointerType !== "pen";
 		}
 		if (isDomNode(target, docOf(this.view))) {
-			if (this.resetBtn.contains?.(target) || this.closeBtn.contains?.(target)) return true;
+			if (
+				this.grip.contains?.(target) ||
+				this.rotateGrip.contains?.(target) ||
+				this.resetBtn.contains?.(target) ||
+				this.closeBtn.contains?.(target)
+			) {
+				return true;
+			}
 			if (this.group.contains?.(target)) return pointerType !== "pen";
 		}
 		return false;
@@ -189,164 +305,197 @@ export class GeometryGuideController {
 	render(hasPath: boolean): void {
 		const origin = this.origin;
 		const settings = this.host.getSettings();
-		const activeKind = settings.compass ? "compass" : settings.ruler ? "ruler" : settings.setSquare ? "setSquare" : "none";
+		const activeKind: GuideKind = settings.compass ? "compass" : settings.ruler ? "ruler" : settings.setSquare ? "setSquare" : "none";
 		const shown = hasPath && !!origin && activeKind !== "none";
 		this.group.classList.toggle("pl-hidden", !shown);
 		if (!shown || !origin) return;
 
+		const radius = activeKind === "compass" ? this.compassRadius(settings) : 0;
+		const half = activeKind === "setSquare" ? this.halfSize() : 0;
+		const buildKey =
+			activeKind === "compass"
+				? `compass:${radius}`
+				: activeKind === "setSquare"
+					? `setSquare:${half}`
+					: activeKind;
+		if (buildKey !== this.builtKey) {
+			this.builtKey = buildKey;
+			this.buildGeometry(activeKind, radius, half);
+		}
+
+		const angle =
+			activeKind === "ruler" ? this.rulerAngle(settings) : activeKind === "setSquare" ? this.setSquareAngle(settings) : 0;
+		const norm = normalizeDegrees(angle);
+		const flipped = activeKind !== "compass" && norm > 90 && norm < 270;
+
+		this.bodyGroup.setAttribute(
+			"transform",
+			angle === 0 ? `translate(${origin[0].toFixed(1)} ${origin[1].toFixed(1)})` : `translate(${origin[0].toFixed(1)} ${origin[1].toFixed(1)}) rotate(${angle})`,
+		);
+
+		for (const item of this.cmLabels) {
+			if (flipped) item.el.setAttribute("transform", `rotate(180 ${item.x.toFixed(1)} ${item.y.toFixed(1)})`);
+			else item.el.removeAttribute("transform");
+		}
+
+		const readoutLabel = activeKind === "compass" ? `r = ${(radius / PX_PER_CM).toFixed(1)} cm` : `${Math.round(angle)}°`;
+		this.readoutText.textContent = readoutLabel;
+		const pillW = activeKind === "compass" ? 76 : 50;
+		this.readoutPill.setAttribute("x", String(-pillW / 2));
+		this.readoutPill.setAttribute("width", String(pillW));
+		const snapped = activeKind !== "compass" && isMultipleOf15(angle);
+		this.readoutGroup.classList.toggle("is-snapped", snapped);
+		this.readoutPill.classList.toggle("is-snapped", snapped);
+		this.readoutGroup.setAttribute(
+			"transform",
+			flipped
+				? `translate(${this.readoutPos[0].toFixed(1)} ${this.readoutPos[1].toFixed(1)}) rotate(180)`
+				: `translate(${this.readoutPos[0].toFixed(1)} ${this.readoutPos[1].toFixed(1)})`,
+		);
+
+		this.syncSnapBadge(flipped);
+	}
+
+	private syncSnapBadge(flipped = false): void {
+		const show = this.snapActive && this.snapLengthCm !== undefined && Number.isFinite(this.snapLengthCm) && this.snapLengthCm > 0;
+		this.snapBadgeGroup.classList.toggle("pl-hidden", !show);
+		if (!show) return;
+		this.snapBadgeText.textContent = `${this.snapLengthCm!.toFixed(1)} cm`;
+		this.snapBadgeGroup.setAttribute(
+			"transform",
+			flipped
+				? `translate(${this.snapBadgePos[0].toFixed(1)} ${this.snapBadgePos[1].toFixed(1)}) rotate(180)`
+				: `translate(${this.snapBadgePos[0].toFixed(1)} ${this.snapBadgePos[1].toFixed(1)})`,
+		);
+	}
+
+	private buildGeometry(kind: Exclude<GuideKind, "none">, compassR: number, setSquareHalf: number): void {
 		const doc = docOf(this.view);
 		this.labels.replaceChildren();
-		this.resetBtn.replaceChildren();
-		this.closeBtn.replaceChildren();
+		this.cmLabels = [];
 
-		const addActionBtn = (parent: SVGGElement, cx: number, cy: number, text: string, label: string) => {
-			parent.setAttribute("aria-label", label);
-			const bg = svgEl(doc, "circle", "pl-guide-action-bg");
-			bg.setAttribute("cx", String(cx));
-			bg.setAttribute("cy", String(cy));
-			bg.setAttribute("r", "13");
-			const t = svgEl(doc, "text", "pl-guide-action-text");
-			t.setAttribute("x", String(cx));
-			t.setAttribute("y", String(cy + 4));
-			t.setAttribute("text-anchor", "middle");
-			t.textContent = text;
-			parent.append(bg, t);
-		};
-
-		if (activeKind === "compass") {
-			const [x, y] = origin;
-			const r = this.compassRadius(settings);
-			this.outline.setAttribute("d", `M ${x - r} ${y} a ${r} ${r} 0 0 1 ${2 * r} 0 a ${r} ${r} 0 0 1 ${-2 * r} 0 Z M ${x} ${y} h ${r}`);
-			let ticks = "";
+		if (kind === "compass") {
+			this.outline.setAttribute(
+				"d",
+				`M ${-compassR} 0 a ${compassR} ${compassR} 0 0 1 ${2 * compassR} 0 a ${compassR} ${compassR} 0 0 1 ${-2 * compassR} 0 Z M 0 0 h ${compassR}`,
+			);
+			let minor = "";
+			let mid = "";
+			let major = "";
 			for (let i = 0; i < 24; i++) {
 				const a = (i * Math.PI) / 12;
-				const len = i % 6 === 0 ? 10 : 5;
-				ticks += ` M ${(x + Math.cos(a) * (r - len)).toFixed(1)} ${(y + Math.sin(a) * (r - len)).toFixed(1)} L ${(x + Math.cos(a) * r).toFixed(1)} ${(y + Math.sin(a) * r).toFixed(1)}`;
+				const len = i % 6 === 0 ? 10 : i % 3 === 0 ? 7 : 5;
+				const seg = ` M ${(Math.cos(a) * (compassR - len)).toFixed(1)} ${(Math.sin(a) * (compassR - len)).toFixed(1)} L ${(Math.cos(a) * compassR).toFixed(1)} ${(Math.sin(a) * compassR).toFixed(1)}`;
+				if (i % 6 === 0) major += seg;
+				else if (i % 3 === 0) mid += seg;
+				else minor += seg;
 			}
-			this.ticks.setAttribute("d", ticks);
-			this.grip.setAttribute("cx", String(x));
-			this.grip.setAttribute("cy", String(y));
-			this.rotateGrip.setAttribute("cx", String(x + r));
-			this.rotateGrip.setAttribute("cy", String(y));
-			const cm = (r / PX_PER_CM).toFixed(1);
-			const badge = svgEl(doc, "text", "pl-guide-readout");
-			badge.setAttribute("x", String(x));
-			badge.setAttribute("y", String(y - 18));
-			badge.setAttribute("text-anchor", "middle");
-			badge.textContent = `r = ${cm} cm`;
-			this.labels.appendChild(badge);
-			addActionBtn(this.resetBtn, x - 26, y - r - 18, "R", "Reset radius");
-			addActionBtn(this.closeBtn, x + 26, y - r - 18, "×", "Close compass");
+			this.ticksMinor.setAttribute("d", minor);
+			this.ticksMid.setAttribute("d", mid);
+			this.ticksMajor.setAttribute("d", major);
+			this.grip.setAttribute("transform", "translate(0 0)");
+			this.rotateGrip.setAttribute("transform", `translate(${compassR} 0)`);
+			this.rotateIcon.setAttribute("d", RADIUS_ICON_PATH);
+			this.readoutPos = [0, -24];
+			this.snapBadgePos = [0, -compassR - 22];
+			this.resetBtn.setAttribute("aria-label", "Reset radius");
+			this.resetBtn.setAttribute("transform", `translate(-26 ${-compassR - 20})`);
+			this.closeBtn.setAttribute("aria-label", "Close compass");
+			this.closeBtn.setAttribute("transform", `translate(26 ${-compassR - 20})`);
 			return;
 		}
 
-		if (activeKind === "ruler") {
-			const rulerAngle = this.rulerAngle(settings);
-			const geom = rulerGeometry(origin, rulerAngle, RULER_HALF_LENGTH, RULER_HALF_THICKNESS);
-			const [tl, tr, br, bl] = geom.corners;
-			const rad = (rulerAngle * Math.PI) / 180;
-			const cos = Math.cos(rad);
-			const sin = Math.sin(rad);
-			const pt = (lx: number, ly: number): XY => [origin[0] + lx * cos - ly * sin, origin[1] + lx * sin + ly * cos];
+		this.rotateIcon.setAttribute("d", ROTATE_ICON_PATH);
 
+		if (kind === "ruler") {
 			this.outline.setAttribute(
 				"d",
-				`M ${tl[0].toFixed(1)} ${tl[1].toFixed(1)} L ${tr[0].toFixed(1)} ${tr[1].toFixed(1)} L ${br[0].toFixed(1)} ${br[1].toFixed(1)} L ${bl[0].toFixed(1)} ${bl[1].toFixed(1)} Z`,
+				`M ${-RULER_HALF_LENGTH} ${-RULER_HALF_THICKNESS} H ${RULER_HALF_LENGTH} V ${RULER_HALF_THICKNESS} H ${-RULER_HALF_LENGTH} Z`,
 			);
-
 			const totalPx = RULER_HALF_LENGTH * 2 - 28;
 			const totalMm = Math.floor(totalPx / PX_PER_MM);
-			let ticks = "";
+			let minor = "";
+			let mid = "";
+			let major = "";
 			for (let mm = 0; mm <= totalMm; mm++) {
 				const lx = -RULER_HALF_LENGTH + 14 + mm * PX_PER_MM;
 				const len = mm % 10 === 0 ? 13 : mm % 5 === 0 ? 9 : 5;
-				const p0 = pt(lx, -RULER_HALF_THICKNESS);
-				const p1 = pt(lx, -RULER_HALF_THICKNESS + len);
-				const q0 = pt(lx, RULER_HALF_THICKNESS);
-				const q1 = pt(lx, RULER_HALF_THICKNESS - (mm % 10 === 0 ? 8 : 4));
-				ticks += ` M ${p0[0].toFixed(1)} ${p0[1].toFixed(1)} L ${p1[0].toFixed(1)} ${p1[1].toFixed(1)}`;
-				if (mm % 5 === 0) ticks += ` M ${q0[0].toFixed(1)} ${q0[1].toFixed(1)} L ${q1[0].toFixed(1)} ${q1[1].toFixed(1)}`;
+				const topSeg = ` M ${lx.toFixed(1)} ${-RULER_HALF_THICKNESS} L ${lx.toFixed(1)} ${(-RULER_HALF_THICKNESS + len).toFixed(1)}`;
 				if (mm % 10 === 0) {
-					const lp = pt(lx, -RULER_HALF_THICKNESS + 23);
+					major += topSeg;
+					major += ` M ${lx.toFixed(1)} ${RULER_HALF_THICKNESS} L ${lx.toFixed(1)} ${RULER_HALF_THICKNESS - 8}`;
+					const ly = -RULER_HALF_THICKNESS + 20;
 					const num = svgEl(doc, "text", "pl-guide-cm");
-					num.setAttribute("x", lp[0].toFixed(1));
-					num.setAttribute("y", lp[1].toFixed(1));
+					num.setAttribute("x", lx.toFixed(1));
+					num.setAttribute("y", ly.toFixed(1));
 					num.setAttribute("text-anchor", "middle");
-					num.setAttribute("transform", `rotate(${rulerAngle} ${lp[0].toFixed(1)} ${lp[1].toFixed(1)})`);
+					num.setAttribute("dominant-baseline", "central");
 					num.textContent = String(mm / 10);
 					this.labels.appendChild(num);
+					this.cmLabels.push({ el: num, x: lx, y: ly });
+				} else if (mm % 5 === 0) {
+					mid += topSeg;
+					mid += ` M ${lx.toFixed(1)} ${RULER_HALF_THICKNESS} L ${lx.toFixed(1)} ${RULER_HALF_THICKNESS - 4}`;
+				} else {
+					minor += topSeg;
 				}
 			}
-			this.ticks.setAttribute("d", ticks);
-
-			const anglePos = pt(0, 6);
-			const angleText = svgEl(doc, "text", "pl-guide-readout");
-			angleText.setAttribute("x", anglePos[0].toFixed(1));
-			angleText.setAttribute("y", anglePos[1].toFixed(1));
-			angleText.setAttribute("text-anchor", "middle");
-			angleText.setAttribute("transform", `rotate(${rulerAngle} ${anglePos[0].toFixed(1)} ${anglePos[1].toFixed(1)})`);
-			angleText.textContent = `${Math.round(rulerAngle)}°`;
-			this.labels.appendChild(angleText);
-
-			const movePos = pt(-RULER_HALF_LENGTH + 26, 0);
-			this.grip.setAttribute("cx", movePos[0].toFixed(1));
-			this.grip.setAttribute("cy", movePos[1].toFixed(1));
-			this.rotateGrip.setAttribute("cx", geom.rotateHandle[0].toFixed(1));
-			this.rotateGrip.setAttribute("cy", geom.rotateHandle[1].toFixed(1));
-
-			const resetPos = pt(-52, RULER_HALF_THICKNESS + 18);
-			const closePos = pt(52, RULER_HALF_THICKNESS + 18);
-			addActionBtn(this.resetBtn, resetPos[0], resetPos[1], "0°", "Reset angle to 0°");
-			addActionBtn(this.closeBtn, closePos[0], closePos[1], "×", "Close ruler");
+			this.ticksMinor.setAttribute("d", minor);
+			this.ticksMid.setAttribute("d", mid);
+			this.ticksMajor.setAttribute("d", major);
+			this.grip.setAttribute("transform", `translate(${-RULER_HALF_LENGTH + 26} 0)`);
+			this.rotateGrip.setAttribute("transform", `translate(${RULER_HALF_LENGTH - 22} 0)`);
+			this.readoutPos = [0, 6];
+			this.snapBadgePos = [0, -RULER_HALF_THICKNESS - 18];
+			this.resetBtn.setAttribute("aria-label", "Reset angle to 0°");
+			this.resetBtn.setAttribute("transform", `translate(-52 ${RULER_HALF_THICKNESS + 20})`);
+			this.closeBtn.setAttribute("aria-label", "Close ruler");
+			this.closeBtn.setAttribute("transform", `translate(52 ${RULER_HALF_THICKNESS + 20})`);
 			return;
 		}
 
-		// Set square (Geodreieck)
-		const setSquareAngle = this.setSquareAngle(settings);
-		const half = this.halfSize();
-		const edges = setSquareEdges(origin, setSquareAngle, half);
-		const [a, b, c] = edges.map(([from]) => from);
-		const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-		const dx = (b[0] - a[0]) / length;
-		const dy = (b[1] - a[1]) / length;
-		this.outline.setAttribute("d", `M ${a.join(" ")} L ${b.join(" ")} L ${c.join(" ")} Z`);
-
-		let ticks = "";
+		// Set square (Geodreieck) in local coordinates: (-half, 0) -> (half, 0) -> (0, half)
+		this.outline.setAttribute("d", `M ${-setSquareHalf} 0 L ${setSquareHalf} 0 L 0 ${setSquareHalf} Z`);
+		const length = setSquareHalf * 2;
 		const totalMm = Math.floor(length / PX_PER_MM);
+		let minor = "";
+		let mid = "";
+		let major = "";
 		for (let mm = 1; mm < totalMm; mm++) {
-			const distance = mm * PX_PER_MM;
-			const x = a[0] + dx * distance;
-			const y = a[1] + dy * distance;
+			const x = -setSquareHalf + mm * PX_PER_MM;
 			const size = mm % 10 === 0 ? 12 : mm % 5 === 0 ? 8 : 4;
-			ticks += ` M ${x.toFixed(1)} ${y.toFixed(1)} l ${(-dy * size).toFixed(1)} ${(dx * size).toFixed(1)}`;
-			if (mm % 10 === 0 && mm < totalMm - 3) {
-				const lx = x - dy * 21;
-				const ly = y + dx * 21;
-				const num = svgEl(doc, "text", "pl-guide-cm");
-				num.setAttribute("x", lx.toFixed(1));
-				num.setAttribute("y", ly.toFixed(1));
-				num.setAttribute("text-anchor", "middle");
-				num.setAttribute("transform", `rotate(${setSquareAngle} ${lx.toFixed(1)} ${ly.toFixed(1)})`);
-				num.textContent = String(mm / 10);
-				this.labels.appendChild(num);
+			const seg = ` M ${x.toFixed(1)} 0 v ${size}`;
+			if (mm % 10 === 0) {
+				major += seg;
+				if (mm < totalMm - 3) {
+					const ly = 20;
+					const num = svgEl(doc, "text", "pl-guide-cm");
+					num.setAttribute("x", x.toFixed(1));
+					num.setAttribute("y", String(ly));
+					num.setAttribute("text-anchor", "middle");
+					num.setAttribute("dominant-baseline", "central");
+					num.textContent = String(mm / 10);
+					this.labels.appendChild(num);
+					this.cmLabels.push({ el: num, x, y: ly });
+				}
+			} else if (mm % 5 === 0) {
+				mid += seg;
+			} else {
+				minor += seg;
 			}
 		}
-		this.ticks.setAttribute("d", ticks);
-		const cx = (a[0] + b[0] + c[0]) / 3;
-		const cy = (a[1] + b[1] + c[1]) / 3;
-		this.grip.setAttribute("cx", String(cx));
-		this.grip.setAttribute("cy", String(cy));
-		this.rotateGrip.setAttribute("cx", String(b[0] - dx * 22 - dy * 12));
-		this.rotateGrip.setAttribute("cy", String(b[1] - dy * 22 + dx * 12));
-
-		const badge = svgEl(doc, "text", "pl-guide-readout");
-		badge.setAttribute("x", String(cx));
-		badge.setAttribute("y", String(cy - 20));
-		badge.setAttribute("text-anchor", "middle");
-		badge.textContent = `${Math.round(setSquareAngle)}°`;
-		this.labels.appendChild(badge);
-		addActionBtn(this.resetBtn, c[0] - 24, c[1] + 18, "0°", "Reset set square to 0°");
-		addActionBtn(this.closeBtn, c[0] + 24, c[1] + 18, "×", "Close set square");
+		this.ticksMinor.setAttribute("d", minor);
+		this.ticksMid.setAttribute("d", mid);
+		this.ticksMajor.setAttribute("d", major);
+		const cy = setSquareHalf / 3;
+		this.grip.setAttribute("transform", `translate(0 ${cy.toFixed(1)})`);
+		this.rotateGrip.setAttribute("transform", `translate(${(setSquareHalf - 22).toFixed(1)} 12)`);
+		this.readoutPos = [0, cy - 22];
+		this.snapBadgePos = [0, -18];
+		this.resetBtn.setAttribute("aria-label", "Reset set square to 0°");
+		this.resetBtn.setAttribute("transform", `translate(-24 ${(setSquareHalf + 20).toFixed(1)})`);
+		this.closeBtn.setAttribute("aria-label", "Close set square");
+		this.closeBtn.setAttribute("transform", `translate(24 ${(setSquareHalf + 20).toFixed(1)})`);
 	}
 
 	private halfSize(): number {
@@ -480,6 +629,7 @@ export class GeometryGuideController {
 		this.drag = null;
 		this.pinchStart = null;
 		this.touches.clear();
+		this.setSnapPreview(false);
 		this.host.updateSettings?.({ ruler: false, setSquare: false, compass: false });
 	};
 }

@@ -3,7 +3,8 @@
  * (`strokeToPath`, `dashArray`) via Path2D, so it never taints the canvas (no SVG images involved).
  */
 import { dashArray, isCenterline, strokeToPath } from "./geometry";
-import type { Stroke } from "./model";
+import { meanPressure, strokePaintSpec } from "./inkStyle";
+import { penStyleOf, type Stroke } from "./model";
 import type { Rect } from "./crop";
 import { resolvedInkColor } from "./inkColor"; // [Stage L]
 
@@ -21,9 +22,6 @@ export interface InkPaint {
 	/** [Stage L] Dark theme: near-black ink renders as `ink`, near-white keeps its color (inkColor.ts). */
 	dark?: boolean;
 }
-
-/** Highlighter opacity (matches styles.css). */
-const HIGHLIGHTER_ALPHA = 0.35;
 
 function parseDash(dash: string | null): number[] {
 	if (!dash) return [];
@@ -50,16 +48,11 @@ export function drawInk(ctx: CanvasRenderingContext2D, items: readonly RenderStr
 				continue;
 			}
 			const color = resolvedInkColor(s.color, !!paint.dark, paint.ink, s.tool);
+			const spec = strokePaintSpec(s.tool, penStyleOf(s), meanPressure(s.points));
 			ctx.save();
 			ctx.setTransform(scale, 0, 0, scale, -region.x * scale, (top - region.y) * scale);
-			if (s.tool === "highlighter") {
-				ctx.globalAlpha = HIGHLIGHTER_ALPHA;
-				if (paint.multiplyHighlighter) ctx.globalCompositeOperation = "multiply";
-			} else if (s.style === "pencil") {
-				ctx.globalAlpha = 0.78;
-			} else if (s.style === "marker") {
-				ctx.globalAlpha = 0.88;
-			}
+			if (spec.opacity < 1) ctx.globalAlpha = spec.opacity;
+			if (!paint.dark && spec.multiplyLight) ctx.globalCompositeOperation = "multiply";
 			if (isCenterline(s)) {
 				ctx.strokeStyle = color;
 				ctx.lineWidth = s.size;

@@ -48,6 +48,46 @@ export function toolForPress<T extends string>(e: PenPointer, selected: T): T | 
 }
 
 /**
+ * Map raw stylus pressure `[0, 1]` through a gentle power curve so light Apple Pencil strokes feel
+ * responsive without crushing low pressures to a flat floor.
+ */
+export function shapePressure(raw: number): number {
+	const c = clamp01(Number.isFinite(raw) ? raw : 0.5);
+	return 0.08 + 0.92 * Math.pow(c, 0.72);
+}
+
+/**
+ * Exponential moving average (EMA) smoother for raw stylus pressure samples, clamped to `[0, 1]`.
+ */
+export class PressureSmoother {
+	private value = 0.5;
+	private initialized = false;
+
+	constructor(private readonly alpha = 0.35) {}
+
+	reset(): void {
+		this.initialized = false;
+	}
+
+	push(raw: number): number {
+		const c = clamp01(Number.isFinite(raw) ? raw : 0.5);
+		if (!this.initialized) {
+			this.initialized = true;
+			this.value = c;
+			return c;
+		}
+		this.value = clamp01(this.value + this.alpha * (c - this.value));
+		return this.value;
+	}
+}
+
+/** Azimuth angle (radians) of a pen pointer event, or `null` for non-pen / missing azimuth. */
+export function pointerAzimuthRad(e: PenTiltEvent): number | null {
+	if (e.pointerType !== "pen") return null;
+	return typeof e.azimuthAngle === "number" && Number.isFinite(e.azimuthAngle) ? e.azimuthAngle : null;
+}
+
+/**
  * Angle of the stylus from vertical in degrees `[0, 90]`. Returns `0` for non-pen pointers or
  * when no tilt information is present.
  */

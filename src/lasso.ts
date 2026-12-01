@@ -134,24 +134,33 @@ export function selectInLasso<S extends Pick<Stroke, "points">>(
 	return out;
 }
 
-/** Move + uniform scale about an origin: p' = o + (p − o)·scale + (dx, dy). */
+/** Move + uniform scale + optional rotation (radians) about an origin: p' = o + R(rot)·((p − o)·scale) + (dx, dy). */
 export interface SelectionTransform {
 	dx: number;
 	dy: number;
 	scale: number;
-	/** Scale origin (overlay space). */
+	/** Scale / rotation origin (overlay space). */
 	ox: number;
 	oy: number;
+	/** Rotation angle in radians around `(ox, oy)`. */
+	rot?: number;
 }
 
 export const IDENTITY: SelectionTransform = { dx: 0, dy: 0, scale: 1, ox: 0, oy: 0 };
 
 export function isIdentity(t: SelectionTransform): boolean {
-	return t.dx === 0 && t.dy === 0 && t.scale === 1;
+	return t.dx === 0 && t.dy === 0 && t.scale === 1 && !(t.rot && Math.abs(t.rot) > 1e-6);
 }
 
 export function applyTransform(x: number, y: number, t: SelectionTransform): [number, number] {
-	return [t.ox + (x - t.ox) * t.scale + t.dx, t.oy + (y - t.oy) * t.scale + t.dy];
+	const sx = (x - t.ox) * t.scale;
+	const sy = (y - t.oy) * t.scale;
+	if (t.rot && Math.abs(t.rot) > 1e-9) {
+		const c = Math.cos(t.rot);
+		const s = Math.sin(t.rot);
+		return [t.ox + c * sx - s * sy + t.dx, t.oy + s * sx + c * sy + t.dy];
+	}
+	return [t.ox + sx + t.dx, t.oy + sy + t.dy];
 }
 
 /**
@@ -184,11 +193,14 @@ export function handleScale(origin: readonly number[], start: readonly number[],
 	return Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
 }
 
-/** Bounding box of the transformed bbox (uniform scale keeps it axis-aligned). */
+/** Axis-aligned bounding box of the transformed bbox (handles rotation too). */
 export function transformBox(b: BBox, t: SelectionTransform): BBox {
-	const [x0, y0] = applyTransform(b.minX, b.minY, t);
-	const [x1, y1] = applyTransform(b.maxX, b.maxY, t);
-	return { minX: Math.min(x0, x1), minY: Math.min(y0, y1), maxX: Math.max(x0, x1), maxY: Math.max(y0, y1) };
+	return boxOf([
+		applyTransform(b.minX, b.minY, t),
+		applyTransform(b.maxX, b.minY, t),
+		applyTransform(b.minX, b.maxY, t),
+		applyTransform(b.maxX, b.maxY, t),
+	]);
 }
 
 export type SelectionHit = "handle" | "inside" | null;
@@ -203,10 +215,105 @@ export function hitSelection(b: BBox, x: number, y: number, handleRadius: number
 	return null;
 }
 
+export type SelectionCorner = "nw" | "ne" | "sw" | "se";
+export type ProSelectionHit = SelectionCorner | "rotate" | "inside" | null;
+
+/** Coordinates of a corner handle on `b`. */
+export function cornerPoint(b: BBox, corner: SelectionCorner): [number, number] {
+	switch (corner) {
+		case "nw":
+			return [b.minX, b.minY];
+		case "ne":
+			return [b.maxX, b.minY];
+		case "sw":
+			return [b.minX, b.maxY];
+		case "se":
+			return [b.maxX, b.maxY];
+	}
+}
+
+/** Coordinates of the opposite (anchor) corner on `b` for scaling from `corner`. */
+export function oppositeCorner(b: BBox, corner: SelectionCorner): [number, number] {
+	switch (corner) {
+		case "nw":
+			return [b.maxX, b.maxY];
+		case "ne":
+			return [b.minX, b.maxY];
+		case "sw":
+			return [b.maxX, b.minY];
+		case "se":
+			return [b.minX, b.minY];
+	}
+}
+
+/** Coordinates of the top-center rotation handle stem tip above `b`. */
+export function rotateHandlePoint(b: BBox, stemLen: number): [number, number] {
+	return [(b.minX + b.maxX) / 2, b.minY - stemLen];
+}
+
+/**
+ * Pro selection hit-test: checks the top rotation handle first, then the 4 corner handles
+ * (`"se"`, `"nw"`, `"ne"`, `"sw"`), then the interior (padded by `pad`).
+ */
+export function hitSelectionPro(
+	b: BBox,
+	x: number,
+	y: number,
+	handleRadius: number,
+	stemLen: number,
+	pad = 0,
+): ProSelectionHit {
+	const [rx, ry] = rotateHandlePoint(b, stemLen);
+	if (Math.hypot(x - rx, y - ry) <= handleRadius) return "rotate";
+	for (const c of ["se", "nw", "ne", "sw"] as const) {
+		const [cx, cy] = cornerPoint(b, c);
+		if (Math.hypot(x - cx, y - cy) <= handleRadius) return c;
+	}
+	if (x >= b.minX - pad && x <= b.maxX + pad && y >= b.minY - pad && y <= b.maxY + pad) return "inside";
+	return null;
+}
+
+/**
+ * Compute rotation delta around `center` from `start` to `current`, normalized to `[-180, 180]` deg,
+ * snapping magnetically when within `snapTolDeg` of a multiple of `snapStepDeg`.
+ */
+export function handleRotation(
+	center: readonly number[],
+	start: readonly number[],
+	current: readonly number[],
+	snapStepDeg = 15,
+	snapTolDeg = 3.5,
+): { angle: number; deg: number; snapped: boolean } {
+	const sx = start[0] - center[0];
+	const sy = start[1] - center[1];
+	const cx = current[0] - center[0];
+	const cy = current[1] - center[1];
+	if (sx * sx + sy * sy < 1e-12 || cx * cx + cy * cy < 1e-12) {
+		return { angle: 0, deg: 0, snapped: false };
+	}
+	let deg = ((Math.atan2(cy, cx) - Math.atan2(sy, sx)) * 180) / Math.PI;
+	while (deg > 180) deg -= 360;
+	while (deg < -180) deg += 360;
+	let snapped = false;
+	if (snapStepDeg > 0 && snapTolDeg > 0) {
+		const nearest = Math.round(deg / snapStepDeg) * snapStepDeg;
+		if (Math.abs(deg - nearest) <= snapTolDeg) {
+			deg = nearest;
+			while (deg > 180) deg -= 360;
+			while (deg < -180) deg += 360;
+			snapped = true;
+		}
+	}
+	if (deg === 0) deg = 0;
+	return { angle: (deg * Math.PI) / 180, deg, snapped };
+}
+
 /** SVG transform string for a selection transform (applied before the per-stroke line offset). */
 export function svgTransform(t: SelectionTransform): string {
 	if (isIdentity(t)) return "";
 	const f = (n: number) => (Math.round(n * 1000) / 1000).toString();
-	if (t.scale === 1) return `translate(${f(t.dx)} ${f(t.dy)}) `;
-	return `translate(${f(t.ox + t.dx)} ${f(t.oy + t.dy)}) scale(${f(t.scale)}) translate(${f(-t.ox)} ${f(-t.oy)}) `;
+	const hasRot = Boolean(t.rot && Math.abs(t.rot) > 1e-6);
+	if (t.scale === 1 && !hasRot) return `translate(${f(t.dx)} ${f(t.dy)}) `;
+	const rotPart = hasRot ? `rotate(${f(((t.rot ?? 0) * 180) / Math.PI)}) ` : "";
+	return `translate(${f(t.ox + t.dx)} ${f(t.oy + t.dy)}) ${rotPart}scale(${f(t.scale)}) translate(${f(-t.ox)} ${f(-t.oy)}) `;
 }

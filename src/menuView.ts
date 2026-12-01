@@ -4,7 +4,7 @@
  */
 import type { EditorView } from "@codemirror/view";
 import { setIcon, setTooltip } from "obsidian";
-import { docOf, isDomNode } from "./dom";
+import { docOf, isDomNode, svgEl } from "./dom";
 import type { BBox } from "./geometry";
 import { inkColor } from "./inkColor";
 import { MenuState, menuForSelection, placeMenu } from "./menu";
@@ -167,7 +167,8 @@ export class SelectionMenuController {
 		this.item(el, "copy", "Copy", () => this.host.onCopy());
 		this.item(el, "scissors", "Cut", () => this.host.onCut());
 		this.item(el, "copy-plus", "Duplicate", () => this.host.onDuplicate());
-		this.item(el, "trash-2", "Delete", () => this.host.onDelete());
+		this.item(el, "trash-2", "Delete", () => this.host.onDelete(), "pl-menu-danger");
+		el.createDiv({ cls: "pl-menu-sep", attr: { role: "separator" } });
 		this.item(el, "palette", "Color", () => this.setColorsOpen(true), "pl-menu-sub");
 		this.item(el, "fx", "To LaTeX", () => this.host.onToLatex());
 		if (this.host.canAskAssistant()) {
@@ -189,16 +190,40 @@ export class SelectionMenuController {
 			attr: { role: "menuitem", tabindex: "-1", "aria-label": label },
 		});
 		if (icon === "fx") {
-			const span = b.createSpan({ cls: "pl-menu-icon pl-fx-badge", text: "fx" });
-			if (!span.parentElement) b.appendChild(span);
+			const iconWrap = b.createSpan({ cls: "pl-menu-icon" });
+			const svg = svgEl(docOf(this.view), "svg", "svg-icon");
+			svg.setAttribute("viewBox", "0 0 24 24");
+			svg.setAttribute("width", "18");
+			svg.setAttribute("height", "18");
+			svg.setAttribute("fill", "none");
+			svg.setAttribute("stroke", "currentColor");
+			svg.setAttribute("stroke-width", "2");
+			svg.setAttribute("stroke-linecap", "round");
+			svg.setAttribute("stroke-linejoin", "round");
+			svg.setAttribute("aria-hidden", "true");
+			const fStem = svgEl(docOf(this.view), "path");
+			fStem.setAttribute("d", "M11 4H9a2 2 0 0 0-2 2v14");
+			const fCross = svgEl(docOf(this.view), "path");
+			fCross.setAttribute("d", "M4 11h6");
+			const xA = svgEl(docOf(this.view), "path");
+			xA.setAttribute("d", "M13 11l7 8");
+			const xB = svgEl(docOf(this.view), "path");
+			xB.setAttribute("d", "M20 11l-7 8");
+			svg.append(fStem, fCross, xA, xB);
+			iconWrap.appendChild(svg);
 			b.createSpan({ cls: "pl-menu-label", text: label });
 		} else if (icon) {
 			setIcon(b.createSpan({ cls: "pl-menu-icon" }), icon);
-			if (cls !== "pl-menu-back") b.createSpan({ cls: "pl-menu-label", text: label });
+			if (cls === "pl-menu-sub") {
+				const row = b.createSpan({ cls: "pl-menu-label-row" });
+				row.createSpan({ cls: "pl-menu-label", text: label });
+				setIcon(row.createSpan({ cls: "pl-menu-chevron" }), "chevron-right");
+			} else if (cls !== "pl-menu-back") {
+				b.createSpan({ cls: "pl-menu-label", text: label });
+			}
 		} else {
 			setTooltip(b, label, { placement: "top" });
 		}
-		if (cls === "pl-menu-sub") setIcon(b.createSpan({ cls: "pl-menu-chevron" }), "chevron-right");
 		onTap(b, run);
 		return b;
 	}
