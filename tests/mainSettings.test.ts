@@ -300,6 +300,55 @@ describe("InkPagesPlugin settings lifecycle", () => {
 		expect(h.plugin.settings.penColor).toBe("#FF0000");
 		expect(refreshSpy).toHaveBeenCalledTimes(1);
 	});
+
+	it("resets verticalSpace to false on onload and coordinates mode transitions in updateSettings / setDeskSelect", async () => {
+		(Platform as { isIosApp: boolean; isMobile: boolean }).isIosApp = false;
+		(Platform as { isIosApp: boolean; isMobile: boolean }).isMobile = false;
+
+		const h = createHarness({
+			local: { verticalSpace: true, localVersion: 2 },
+		});
+		await h.plugin.onload();
+		expect(h.plugin.settings.verticalSpace).toBe(false);
+		expect(h.plugin.isVerticalSpaceActive()).toBe(false);
+
+		const clearSelection = vi.fn();
+		const refresh = vi.fn();
+		h.plugin.registerInkView({ refresh, clearSelection, hasSelection: false } as unknown as InkView);
+
+		// Enabling verticalSpace ensures ink visibility, ink paperInput, and clears conflicting modes + selections
+		h.plugin.updateSettings({ inkVisible: false, paperInput: "text", mathMode: true, ruler: true, penShape: "line" });
+		h.plugin.setDeskSelect(true);
+		h.plugin.updateSettings({ verticalSpace: true });
+		expect(h.plugin.settings).toMatchObject({
+			verticalSpace: true,
+			inkVisible: true,
+			paperInput: "ink",
+			mathMode: false,
+			penShape: "freehand",
+			ruler: false,
+			setSquare: false,
+			compass: false,
+		});
+		expect(h.plugin.isDeskSelecting()).toBe(false);
+		expect(clearSelection).toHaveBeenCalled();
+		expect(h.plugin.isVerticalSpaceActive()).toBe(true);
+
+		// Switching tool exits verticalSpace
+		h.plugin.updateSettings({ tool: "eraser" });
+		expect(h.plugin.settings.verticalSpace).toBe(false);
+
+		// Activating Select exits verticalSpace
+		h.plugin.updateSettings({ verticalSpace: true });
+		h.plugin.setDeskSelect(true);
+		expect(h.plugin.settings.verticalSpace).toBe(false);
+		expect(h.plugin.isDeskSelecting()).toBe(true);
+
+		// exitVerticalSpace turns it off cleanly
+		h.plugin.updateSettings({ verticalSpace: true });
+		h.plugin.exitVerticalSpace();
+		expect(h.plugin.settings.verticalSpace).toBe(false);
+	});
 });
 
 describe("InkPagesSettingTab mathAutoDelayMs clamping", () => {

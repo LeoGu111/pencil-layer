@@ -159,7 +159,12 @@ describe("routeInkKey", () => {
 	});
 	it("leaving Select lets Escape through; everything else consumes the key", () => {
 		expect(consumesKey("exit-select")).toBe(false);
-		for (const a of ["deselect", "delete", "copy", "cut", "paste", "duplicate"] as const) expect(consumesKey(a)).toBe(true);
+		for (const a of ["deselect", "exit-vertical-space", "delete", "copy", "cut", "paste", "duplicate"] as const) expect(consumesKey(a)).toBe(true);
+	});
+	it("Escape exits vertical space mode when active without an ink selection", () => {
+		expect(routeInkKey(key("Escape"), { ...off, verticalSpaceActive: true })).toBe("exit-vertical-space");
+		expect(routeInkKey(key("Escape"), { ...sel, verticalSpaceActive: true })).toBe("deselect");
+		expect(routeInkKey(key("Escape"), { ...off, verticalSpaceActive: true, focus: "other" })).toBeNull();
 	});
 });
 

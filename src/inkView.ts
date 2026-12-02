@@ -108,6 +108,15 @@ import { inkColor } from "./inkColor"; // [Stage L]
 import { CharAnchors } from "./charAnchorView"; // [Stage H]
 import { CLICK_MOVE, CLICK_TOLERANCE, DeskTarget, InkKeyAction, deskPress, deskRegionRelease, pickTopmost, rectPolygon, strokeNear } from "./select"; // [Stage F/H]
 import type { SelectMode } from "./settings"; // [Stage F]
+import {
+	MarkdownLines,
+	VERTICAL_SPACE_MIN_DRAG,
+	VerticalSpaceTarget,
+	clampVerticalShift,
+	planMarkdownSpaceAdjustment,
+	shiftStrokePoints,
+	verticalSpaceTarget,
+} from "./verticalSpace";
 
 export type { ActiveTool } from "./settings";
 
@@ -462,7 +471,20 @@ interface DragInput {
 }
 
 
-type ActiveInput = DrawInput | EraseInput | LassoInput | DragInput;
+interface VerticalSpaceInput {
+	kind: "vertical-space";
+	pointerId: number;
+	pen: boolean;
+	splitY: number;
+	curY: number;
+	dy: number;
+	minTop: number;
+	target: VerticalSpaceTarget<Stroke> | null;
+	targetSet: ReadonlySet<Stroke> | null;
+	maxMove: number;
+}
+
+type ActiveInput = DrawInput | EraseInput | LassoInput | DragInput | VerticalSpaceInput;
 
 interface PendingTap {
 	tap: Tap;
@@ -520,6 +542,10 @@ export class InkView implements PluginValue {
 	private readonly holdRing: SVGCircleElement;
 	private readonly hoverReticle: SVGCircleElement;
 	private readonly snapNodes: SVGGElement;
+	private readonly vsBand: SVGRectElement;
+	private readonly vsStartLine: SVGLineElement;
+	private readonly vsMoveLine: SVGLineElement;
+	private readonly vsBadge: SVGTextElement;
 	private geo: Geometry | null = null;
 
 	/** Extracted focused controllers. */
@@ -613,6 +639,11 @@ export class InkView implements PluginValue {
 		this.snapNodes = svgEl(doc, "g", "pl-snap-nodes pl-hidden");
 		this.eraserCursor = svgEl(doc, "circle", "pl-eraser-cursor");
 		this.eraserCursor.classList.add("pl-hidden");
+		this.vsBand = svgEl(doc, "rect", "pl-vs-band pl-hidden");
+		this.vsStartLine = svgEl(doc, "line", "pl-vs-line pl-vs-line-origin pl-hidden");
+		this.vsMoveLine = svgEl(doc, "line", "pl-vs-line pl-vs-line-active pl-hidden");
+		this.vsBadge = svgEl(doc, "text", "pl-vs-badge pl-hidden");
+		this.vsBadge.setAttribute("text-anchor", "end");
 		this.gUi.append(
 			this.selRect,
 			this.selRotStem,
@@ -626,6 +657,10 @@ export class InkView implements PluginValue {
 			this.holdRing,
 			this.hoverReticle,
 			this.eraserCursor,
+			this.vsBand,
+			this.vsStartLine,
+			this.vsMoveLine,
+			this.vsBadge,
 		);
 
 		this.hud = new CanvasHudController(view);
@@ -816,7 +851,7 @@ export class InkView implements PluginValue {
 		this.cancelActive();
 		this.detach();
 		this.svg.remove();
-		this.view.scrollDOM.classList.remove("pl-mouse-draws", "pl-desk-select");
+		this.view.scrollDOM.classList.remove("pl-mouse-draws", "pl-desk-select", "pl-vertical-space");
 		if (this.hoverRaf) win.cancelAnimationFrame(this.hoverRaf);
 		this.setHoverCursor("");
 		this.host.unregisterInkView(this);
@@ -831,8 +866,10 @@ export class InkView implements PluginValue {
 			this.setPenNear(false);
 		}
 		this.view.scrollDOM.classList.toggle("pl-mouse-draws", s.mouseDraws && s.paperInput === "ink");
+		this.view.scrollDOM.classList.toggle("pl-vertical-space", s.verticalSpace && s.paperInput === "ink" && s.inkVisible);
+		if (!s.verticalSpace && this.active?.kind === "vertical-space") this.cancelActive();
 		this.svg.classList.toggle("pl-hidden", !s.inkVisible);
-		if (!s.inkVisible) this.hideHoverReticle();
+		if (!s.inkVisible || s.verticalSpace) this.hideHoverReticle();
 		// [Stage F] Select tool active: no text cursor / selection under the mouse (CSS).
 		const desk = this.host.deskSelect() !== null && s.inkVisible;
 		this.view.scrollDOM.classList.toggle("pl-desk-select", desk);
@@ -1247,8 +1284,11 @@ export class InkView implements PluginValue {
 		this.pendingLive = [];
 	}
 
-	/** Transform attribute for a rendered stroke (selection drag prefix + its line offset). */
+	/** Transform attribute for a rendered stroke (selection or vertical-space drag prefix + its line offset). */
 	private transformFor(s: Stroke, x: number, top: number, selected: ReadonlySet<Stroke> | null): string {
+		if (this.active?.kind === "vertical-space" && this.active.targetSet?.has(s) && this.active.dy !== 0) {
+			return `translate(0 ${this.active.dy}) translate(${x} ${top})`;
+		}
 		const prefix = this.dragT && selected?.has(s) ? svgTransform(this.dragT) : "";
 		return `${prefix}translate(${x} ${top})`;
 	}
@@ -1362,6 +1402,17 @@ export class InkView implements PluginValue {
 	private isInkPointer(e: PointerEvent): boolean {
 		if (e.pointerType === "pen") return true;
 		return e.pointerType === "mouse" && e.button === 0 && this.host.getSettings().mouseDraws;
+	}
+
+	/** Stylus (non-eraser) or primary mouse drag inside scroll content while Vertical Space mode is active. */
+	private isVerticalSpacePointer(e: PointerEvent): boolean {
+		const s = this.host.getSettings();
+		if (!s.verticalSpace || s.paperInput !== "ink") return false;
+		if (e.pointerType === "pen") return !isPenEraser(e);
+		if (e.pointerType !== "mouse" || e.button !== 0) return false;
+		const sd = this.view.scrollDOM;
+		const r = sd.getBoundingClientRect();
+		return e.clientX - r.left < sd.clientWidth && e.clientY - r.top < sd.clientHeight;
 	}
 
 	/** Events on the context menu, math bar, zoom badge, HUD pill, or ruler/guide controls are left to their own handlers. */
@@ -1674,7 +1725,7 @@ export class InkView implements PluginValue {
 
 	private showHoverReticle(e: PointerEvent): void {
 		const settings = this.host.getSettings();
-		if (!settings.inkVisible || !this.path) {
+		if (!settings.inkVisible || !this.path || settings.verticalSpace) {
 			this.hideHoverReticle();
 			return;
 		}
@@ -1735,6 +1786,10 @@ export class InkView implements PluginValue {
 			this.setPenNear(false);
 			// Legitimate finger taps right after Pencil lift should immediately work for links & tap-to-type.
 			if (!this.active) this.suppressUntil = 0;
+		}
+		if (this.isVerticalSpacePointer(e)) {
+			this.onVerticalSpaceDown(e);
+			return;
 		}
 		if (this.isDeskSelectPointer(e)) {
 			this.tapToType.cleanupUnusedPadding();
@@ -1983,6 +2038,13 @@ export class InkView implements PluginValue {
 		const settings = this.host.getSettings();
 		for (const ev of list) {
 			const [x, y, rawP] = this.toOverlayFast(ev.clientX, ev.clientY, ev.pressure, tf);
+			if (a.kind === "vertical-space") {
+				a.curY = y;
+				const rawDy = y - a.splitY;
+				a.maxMove = Math.max(a.maxMove, Math.abs(rawDy));
+				a.dy = a.target ? clampVerticalShift(rawDy, a.target, a.minTop) : rawDy;
+				continue;
+			}
 			if (a.kind === "drag") {
 				a.cur = [x, y];
 				a.maxMove = Math.max(a.maxMove, Math.hypot(x - a.start[0], y - a.start[1]));
@@ -2097,6 +2159,19 @@ export class InkView implements PluginValue {
 			this.raf = 0;
 		}
 		if (!completed) return;
+		if (a.kind === "vertical-space") {
+			const [, y] = tf
+				? this.toOverlayFast(e.clientX, e.clientY, e.pressure, tf)
+				: this.toOverlay(e, this.svg.getBoundingClientRect());
+			if (Number.isFinite(y)) {
+				a.curY = y;
+				const rawDy = y - a.splitY;
+				a.maxMove = Math.max(a.maxMove, Math.abs(rawDy));
+				a.dy = a.target ? clampVerticalShift(rawDy, a.target, a.minTop) : rawDy;
+			}
+			this.commitVerticalSpace(a);
+			return;
+		}
 		if (a.kind === "drag") {
 			this.commitDrag(a);
 			return;
@@ -2236,6 +2311,10 @@ export class InkView implements PluginValue {
 		} else if (a.kind === "drag") {
 			this.dragT = null;
 			this.scheduleRender();
+		} else if (a.kind === "vertical-space") {
+			this.hideVerticalSpaceGuide();
+			this.resetVerticalSpaceTransforms(a);
+			this.scheduleRender();
 		} else if (a.kind === "erase") {
 			this.eraserCursor.classList.add("pl-hidden");
 			if (a.precise) this.cancelPrecise(a.precise);
@@ -2275,6 +2354,8 @@ export class InkView implements PluginValue {
 				a.el.setAttribute("d", a.rect ? `${polylinePath(rectPolygon(a.points[0], a.points[a.points.length - 1]))} Z` : polylinePath(a.points));
 			} else if (a.kind === "drag") {
 				this.updateDrag(a);
+			} else if (a.kind === "vertical-space") {
+				this.updateVerticalSpacePreview(a);
 			}
 		});
 	}
@@ -3378,6 +3459,7 @@ export class InkView implements PluginValue {
 				if (this.selection) this.host.deskSelectionMade(this);
 				break;
 			case "exit-select":
+			case "exit-vertical-space":
 				break; // handled by the plugin
 		}
 	}
@@ -3493,6 +3575,238 @@ export class InkView implements PluginValue {
 		const sel = this.selection;
 		if (!sel || sel.length === 0) return;
 		this.formulaBar.openGeminiForStrokes(sel);
+	}
+
+	// -------------------------------------------------------------------------------------------
+	// Vertical Space ("Adjust vertical space")
+	// -------------------------------------------------------------------------------------------
+
+	private onVerticalSpaceDown(e: PointerEvent): void {
+		e.preventDefault();
+		e.stopPropagation();
+		if (this.active) {
+			if (e.pointerType === "pen") this.cancelActive();
+			else return;
+		}
+		if (!this.path || !this.store.isLoaded(this.path)) return;
+		const pen = e.pointerType === "pen";
+		if (pen) {
+			this.lastActivePenAt = performance.now();
+			this.host.penSeen();
+		}
+		this.hideHoverReticle();
+		this.tapToType.cleanupUnusedPadding();
+		this.formulaBar.cancelTimer();
+		this.flushPendingTap();
+		this.clearSelection();
+		this.selMenu.close();
+		const settings = this.host.getSettings();
+		if (!settings.inkVisible) this.host.showInk();
+		this.capture(e.pointerId);
+		this.applyGeometry(this.readGeometry(this.view));
+		this.strokeTransform = this.captureTransform();
+		const [, y] = this.toOverlayFast(e.clientX, e.clientY, e.pressure, this.strokeTransform);
+		const ink = this.store.get(this.path);
+		const target = ink
+			? verticalSpaceTarget(
+					ink.strokes,
+					y,
+					(s) => shapeOf(s).box,
+					(s) => this.place(s),
+				)
+			: null;
+		const minTop = Math.min(0, this.geo?.guideStartY ?? 0);
+		const vs: VerticalSpaceInput = {
+			kind: "vertical-space",
+			pointerId: e.pointerId,
+			pen,
+			splitY: y,
+			curY: y,
+			dy: 0,
+			minTop,
+			target,
+			targetSet: target ? new Set(target.strokes) : null,
+			maxMove: 0,
+		};
+		this.active = vs;
+		this.setWritingDim(true);
+		this.renderVerticalSpaceGuide(vs);
+	}
+
+	private updateVerticalSpacePreview(a: VerticalSpaceInput): void {
+		if (a.target) {
+			const prefix = a.dy !== 0 ? `translate(0 ${a.dy}) ` : "";
+			for (const s of a.target.strokes) {
+				const r = this.rendered.get(s);
+				if (!r) continue;
+				const tf = `${prefix}translate(${r.x} ${r.top})`;
+				if (r.tf !== tf) {
+					r.tf = tf;
+					r.el.setAttribute("transform", tf);
+				}
+			}
+		}
+		this.renderVerticalSpaceGuide(a);
+	}
+
+	private renderVerticalSpaceGuide(a: VerticalSpaceInput): void {
+		const w = Math.max(120, this.geo?.width ?? 0);
+		const activeY = a.splitY + a.dy;
+		this.vsStartLine.setAttribute("x1", "0");
+		this.vsStartLine.setAttribute("x2", String(w));
+		this.vsStartLine.setAttribute("y1", String(a.splitY));
+		this.vsStartLine.setAttribute("y2", String(a.splitY));
+		this.vsStartLine.classList.remove("pl-hidden");
+
+		this.vsMoveLine.setAttribute("x1", "0");
+		this.vsMoveLine.setAttribute("x2", String(w));
+		this.vsMoveLine.setAttribute("y1", String(activeY));
+		this.vsMoveLine.setAttribute("y2", String(activeY));
+		this.vsMoveLine.classList.remove("pl-hidden");
+
+		const dist = Math.abs(a.dy);
+		if (dist >= 1) {
+			this.vsBand.setAttribute("x", "0");
+			this.vsBand.setAttribute("y", String(Math.min(a.splitY, activeY)));
+			this.vsBand.setAttribute("width", String(w));
+			this.vsBand.setAttribute("height", String(dist));
+			this.vsBand.classList.remove("pl-hidden");
+			this.vsBand.classList.toggle("is-closing", a.dy < 0);
+		} else {
+			this.vsBand.classList.add("pl-hidden");
+			this.vsBand.classList.remove("is-closing");
+		}
+
+		if (dist >= VERTICAL_SPACE_MIN_DRAG) {
+			const sx = Math.max(0.5, this.strokeTransform?.sx ?? this.effectiveScaleX());
+			const sign = a.dy >= 0 ? "+" : "−";
+			this.vsBadge.textContent = `${sign}${Math.round(dist)} px`;
+			this.vsBadge.setAttribute("x", String(w - 8 / sx));
+			this.vsBadge.setAttribute("y", String(activeY - 6 / sx));
+			this.vsBadge.classList.remove("pl-hidden");
+			this.vsBadge.classList.toggle("is-closing", a.dy < 0);
+		} else {
+			this.vsBadge.classList.add("pl-hidden");
+			this.vsBadge.classList.remove("is-closing");
+		}
+	}
+
+	private hideVerticalSpaceGuide(): void {
+		this.vsBand.classList.add("pl-hidden");
+		this.vsBand.classList.remove("is-closing");
+		this.vsStartLine.classList.add("pl-hidden");
+		this.vsMoveLine.classList.add("pl-hidden");
+		this.vsBadge.classList.add("pl-hidden");
+		this.vsBadge.classList.remove("is-closing");
+	}
+
+	private resetVerticalSpaceTransforms(a: VerticalSpaceInput): void {
+		if (!a.target) return;
+		for (const s of a.target.strokes) {
+			const r = this.rendered.get(s);
+			if (!r) continue;
+			const tf = `translate(${r.x} ${r.top})`;
+			if (r.tf !== tf) {
+				r.tf = tf;
+				r.el.setAttribute("transform", tf);
+			}
+		}
+	}
+
+	private commitVerticalSpace(a: VerticalSpaceInput): void {
+		this.hideVerticalSpaceGuide();
+		const path = this.path;
+		if (!a.target || Math.abs(a.dy) < VERTICAL_SPACE_MIN_DRAG || !path || !this.store.isLoaded(path)) {
+			this.resetVerticalSpaceTransforms(a);
+			this.scheduleRender();
+			if (!a.target && a.maxMove >= VERTICAL_SPACE_MIN_DRAG) {
+				this.hud.show({ icon: "unfold-vertical", label: "No strokes below line" });
+			}
+			return;
+		}
+		const ink = this.store.get(path);
+		if (!ink) {
+			this.resetVerticalSpaceTransforms(a);
+			this.scheduleRender();
+			return;
+		}
+		const order = new Map(ink.strokes.map((s, i) => [s, i] as const));
+		const moving = a.target.strokes
+			.filter((s) => order.has(s))
+			.sort((p, q) => order.get(p)! - order.get(q)!);
+		if (moving.length === 0) {
+			this.resetVerticalSpaceTransforms(a);
+			this.scheduleRender();
+			return;
+		}
+		const savedPts = new Map<string, Point[]>();
+		const shifted: Stroke[] = [];
+		for (const s of moving) {
+			const [ox, oy] = this.place(s);
+			const pts = shiftStrokePoints(s.points, ox, oy, a.dy);
+			const copy = this.anchoredStroke(this.copyProps(s, null), pts);
+			savedPts.set(copy.id, pts);
+			shifted.push(copy);
+		}
+		this.store.replaceStrokes(
+			path,
+			moving.map((s) => s.id),
+			shifted,
+		);
+		this.scheduleRender();
+
+		const view = this.view;
+		const doc = view.state.doc;
+		const sy = view.scaleY || 1;
+		const lastBlock = view.lineBlockAt(doc.length);
+		const scaledSplitY = Math.max(a.splitY, 0) * sy;
+		const splitBelowDoc = scaledSplitY >= lastBlock.bottom;
+		const splitLineIndex = splitBelowDoc
+			? doc.lines - 1
+			: doc.lineAt(view.lineBlockAtHeight(scaledSplitY).from).number - 1;
+		const lineHeight = (view.defaultLineHeight || 24) / sy;
+		const lines: MarkdownLines = {
+			count: doc.lines,
+			line: (i: number) => {
+				const l = doc.line(i + 1);
+				return { from: l.from, to: l.to, text: l.text };
+			},
+		};
+		const plan = planMarkdownSpaceAdjustment(lines, splitLineIndex, a.dy, lineHeight, splitBelowDoc);
+		if (!plan) return;
+		const docSnapshot = doc;
+		const n = plan.lineCount;
+		const lineWord = n === 1 ? "line" : "lines";
+		const actionLabel =
+			plan.kind === "insert" ? `Insert ${n} blank ${lineWord}` : `Trim ${n} blank ${lineWord}`;
+		const movedLabel = `${a.dy >= 0 ? "+" : "−"}${Math.round(Math.abs(a.dy))} px`;
+		this.hud.show({
+			icon: "unfold-vertical",
+			label: movedLabel,
+			actionLabel,
+			durationMs: 4500,
+			onAction: () => {
+				if (this.destroyed || this.path !== path || !this.store.isLoaded(path)) return;
+				if (this.view.state.doc !== docSnapshot) return;
+				const beforeInk = this.store.get(path);
+				if (!beforeInk || !beforeInk.strokes.some((s) => savedPts.has(s.id))) return;
+				this.view.dispatch({
+					changes: { from: plan.from, to: plan.to, insert: plan.insert },
+					userEvent: plan.kind === "insert" ? "input" : "delete",
+				});
+				const afterInk = this.store.get(path);
+				if (!afterInk) return;
+				const toReanchor = afterInk.strokes.filter((s) => savedPts.has(s.id));
+				if (toReanchor.length === 0) return;
+				const reanchored = toReanchor.map((s) => this.anchoredStroke(this.copyProps(s, null), savedPts.get(s.id)!));
+				this.store.replaceStrokes(
+					path,
+					toReanchor.map((s) => s.id),
+					reanchored,
+				);
+				this.scheduleRender();
+			},
+		});
 	}
 }
 

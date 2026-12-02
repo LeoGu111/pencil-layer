@@ -27,6 +27,10 @@ export interface InkKeysHost {
 	clipboardFull(): boolean;
 	/** Escape with nothing selected: leave the Select tool. */
 	exitDeskSelect(): void;
+	/** Vertical Space ("Adjust vertical space") mode is active. */
+	isVerticalSpaceActive?(): boolean;
+	/** Escape while Adjust vertical space is active: leave vertical space mode. */
+	exitVerticalSpace?(): void;
 }
 
 /** Is focus in `view`'s editor (or nowhere at all)? Inputs, modals and other panes are "other". */
@@ -61,9 +65,9 @@ export class InkKeys {
 		}
 	};
 
-	/** Push the scope while it can matter (a selection exists, or Select is active); pop otherwise. */
+	/** Push the scope while it can matter (a selection exists, Select is active, or Adjust space is active); pop otherwise. */
 	sync(anySelection: boolean): void {
-		const want = anySelection || this.host.isDeskSelecting();
+		const want = anySelection || this.host.isDeskSelecting() || !!this.host.isVerticalSpaceActive?.();
 		if (want === this.pushed) return;
 		this.pushed = want;
 		if (want) this.app.keymap.pushScope(this.scope);
@@ -94,12 +98,14 @@ export class InkKeys {
 			{
 				hasSelection: view.hasSelection,
 				selectActive: this.host.isDeskSelecting(),
+				verticalSpaceActive: !!this.host.isVerticalSpaceActive?.(),
 				clipboardFull: this.host.clipboardFull(),
 				focus: focusOf(e, view),
 			},
 		);
 		if (!action) return false;
 		if (action === "exit-select") this.host.exitDeskSelect();
+		else if (action === "exit-vertical-space") this.host.exitVerticalSpace?.();
 		else view.runKeyAction(action);
 		return consumesKey(action);
 	}

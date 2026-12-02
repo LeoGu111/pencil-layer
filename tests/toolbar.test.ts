@@ -634,4 +634,45 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(colorPop).not.toBeNull();
 		expect(colorPop!.hasClass("pl-popover-color")).toBe(true);
 	});
+
+	it("exposes Adjust vertical space in Geometry and More popovers and exits cleanly via caption or tool taps", () => {
+		const h = createHarness({ isMobile: true });
+		const geomBtn = h.visibleButtons().find((b) => b.dataset.icon === "shapes")!;
+		const penBtn = h.visibleButtons().find((b) => b.dataset.tool === "pen")!;
+
+		// Open Geometry popover and toggle Adjust vertical space on
+		clickEl(geomBtn);
+		const geomPop = h.popover();
+		expect(geomPop).not.toBeNull();
+		const vsItem = geomPop!.findAll((el) => el.hasClass("pl-menu-item") && el.textContent === "Adjust vertical space")[0];
+		expect(vsItem).toBeDefined();
+		clickEl(vsItem);
+
+		expect(h.getSettings().verticalSpace).toBe(true);
+		expect(h.el.hasClass("is-vertical-space")).toBe(true);
+		expect(geomBtn.hasClass("is-active")).toBe(true);
+		expect(penBtn.hasClass("is-active")).toBe(false);
+
+		// Options caption lets user tap to exit
+		const caption = h.el.findAll((el) => el.hasClass("pl-caption"))[0];
+		expect(caption).toBeDefined();
+		expect(caption.textContent).toBe("Adjust space · tap to exit");
+		clickEl(caption);
+		expect(h.getSettings().verticalSpace).toBe(false);
+		expect(h.el.hasClass("is-vertical-space")).toBe(false);
+		expect(penBtn.hasClass("is-active")).toBe(true);
+
+		// Also reachable from ⋯ More popover; tapping Pen exits without opening Pen popover
+		clickEl(h.moreButton());
+		const morePop = h.popover()!;
+		const moreVs = morePop.findAll((el) => el.hasClass("pl-menu-item") && el.textContent === "Adjust vertical space")[0];
+		expect(moreVs).toBeDefined();
+		clickEl(moreVs);
+		expect(h.getSettings().verticalSpace).toBe(true);
+
+		clickEl(penBtn);
+		expect(h.getSettings().verticalSpace).toBe(false);
+		expect(h.getSettings().tool).toBe("pen");
+		expect(h.popover()).toBeNull();
+	});
 });
