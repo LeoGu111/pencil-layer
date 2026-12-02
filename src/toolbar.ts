@@ -140,7 +140,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 /** Pen drags on the color strip scroll it after this much movement (px). */
 const STRIP_SCROLL_MOVE = 8;
 
-type OptionsKind = "pen" | "highlighter" | "eraser" | "lasso";
+type OptionsKind = "pen" | "highlighter" | "eraser" | "lasso" | "verticalSpace";
 type PopoverKind = "more" | ActiveTool | "select" | "snap" | "geometry" | "ruler" | "palette" | "color";
 
 /** Tool/style popovers where starting a pen stroke outside should close the popover and draw immediately. */
@@ -280,18 +280,25 @@ export class InkToolbar {
 		const tools = this.barEl.createDiv({ cls: "pl-group pl-tools" });
 		this.inputBtn = this.button(tools, "pencil-line", "Enable or disable handwriting", () => {
 			this.closePopover();
-			this.host.updateSettings({ paperInput: this.host.getSettings().paperInput === "ink" ? "off" : "ink" });
+			const s = this.host.getSettings();
+			this.host.updateSettings(
+				s.verticalSpace ? { paperInput: "ink", verticalSpace: false } : { paperInput: s.paperInput === "ink" ? "off" : "ink" },
+			);
 		});
 		this.textBtn = this.button(tools, "type", "Place or edit a text box", () => {
 			this.closePopover();
-			this.host.updateSettings(this.host.getSettings().paperInput === "text"
-				? { paperInput: "off" } : { paperInput: "text", inkVisible: true });
+			const s = this.host.getSettings();
+			this.host.updateSettings(
+				s.paperInput === "text"
+					? { paperInput: "off", verticalSpace: false }
+					: { paperInput: "text", inkVisible: true, verticalSpace: false },
+			);
 		});
 		this.inputBtn.addClass("pl-tool");
 		this.textBtn.addClass("pl-tool");
 		this.mouseDrawBtn = this.button(tools, "pen-line", "Draw with mouse (show pen & drawing tools)", () => {
 			this.closePopover();
-			this.host.updateSettings({ mouseDraws: true, tool: "pen" });
+			this.host.updateSettings({ mouseDraws: true, tool: "pen", verticalSpace: false });
 		});
 		this.mouseDrawBtn.addClasses(["pl-tool", "pl-slim-only"]);
 		this.mouseDrawBtn.dataset.tool = "mouse-draw";
@@ -299,12 +306,13 @@ export class InkToolbar {
 		this.rulerBtn = this.button(tools, "ruler", "Ruler / Set square / Compass (tap again for options)", () => {
 			const s = this.host.getSettings();
 			const anyGuide = s.ruler || s.setSquare || s.compass;
-			if (!anyGuide) {
+			if (!anyGuide || s.verticalSpace) {
 				this.closePopover();
 				this.host.updateSettings({
 					tool: "pen",
 					penShape: "freehand",
 					mathMode: false,
+					verticalSpace: false,
 					ruler: true,
 					setSquare: false,
 					compass: false,
@@ -323,10 +331,11 @@ export class InkToolbar {
 		this.geometryBtn.setAttribute("aria-expanded", "false");
 		this.mathBtn = this.button(tools, null, "Formula mode: handwriting → LaTeX", () => {
 			const s = this.host.getSettings();
-			const next = !s.mathMode;
+			const next = s.verticalSpace ? true : !s.mathMode;
+			this.closePopover();
 			this.host.updateSettings({
 				mathMode: next,
-				...(next ? { tool: "pen", penShape: "freehand", ruler: false, setSquare: false, compass: false } : {}),
+				...(next ? { tool: "pen", penShape: "freehand", verticalSpace: false, ruler: false, setSquare: false, compass: false } : {}),
 			});
 		});
 		this.mathBtn.addClasses(["pl-tool", "pl-full-only"]);
@@ -342,6 +351,7 @@ export class InkToolbar {
 				this.togglePopover("select", this.selectBtn);
 			} else {
 				this.closePopover();
+				if (this.host.getSettings().verticalSpace) this.host.updateSettings({ verticalSpace: false });
 				this.host.setDeskSelect(true);
 			}
 		});
@@ -439,12 +449,13 @@ export class InkToolbar {
 		) {
 			this.closePopover();
 		}
-		this.rulerBtn.toggleClass("is-active", s.ruler || s.setSquare || s.compass);
+		this.el.toggleClass("is-vertical-space", s.verticalSpace);
+		this.rulerBtn.toggleClass("is-active", !s.verticalSpace && (s.ruler || s.setSquare || s.compass));
 		this.rulerBtn.toggleClass("is-open", this.popoverKind === "ruler");
-		this.geometryBtn.toggleClass("is-active", s.tool === "pen" && s.penShape !== "freehand");
-		this.mathBtn.toggleClass("is-active", s.mathMode);
+		this.geometryBtn.toggleClass("is-active", (s.tool === "pen" && s.penShape !== "freehand") || s.verticalSpace);
+		this.mathBtn.toggleClass("is-active", !s.verticalSpace && s.mathMode);
 		for (const [tool, b] of this.toolBtns) {
-			b.toggleClass("is-active", s.paperInput === "ink" && tool === s.tool);
+			b.toggleClass("is-active", s.paperInput === "ink" && !s.verticalSpace && tool === s.tool);
 			b.toggleClass("is-open", tool === this.popoverKind);
 		}
 		this.applyOrientation(this.drag?.edge ?? s.toolbarEdge);
@@ -695,7 +706,7 @@ export class InkToolbar {
 	// -------------------------------------------------------------------------------------------
 
 	private renderOptions(s: PencilSettings): void {
-		const kind: OptionsKind = s.tool;
+		const kind: OptionsKind = s.verticalSpace ? "verticalSpace" : s.tool;
 		if (kind !== this.optionsKind) {
 			// Rebuild only when the tool changes, so the color strip keeps its scroll position.
 			this.optionsKind = kind;
@@ -721,6 +732,9 @@ export class InkToolbar {
 					path.addClass("is-highlighter");
 				});
 				this.buildStrip("highlighter", s.highlighterPalette.length);
+			} else if (kind === "verticalSpace") {
+				this.caption = this.optionsEl.createDiv({ cls: "pl-caption" });
+				onTap(this.caption, () => this.host.updateSettings({ verticalSpace: false }));
 			} else {
 				// Eraser / lasso: the reserved area shows the current mode (options: tap the tool again).
 				this.caption = this.optionsEl.createDiv({ cls: "pl-caption" });
@@ -744,6 +758,12 @@ export class InkToolbar {
 
 	private updateOptions(s: PencilSettings): void {
 		const kind = this.optionsKind;
+		if (kind === "verticalSpace") {
+			if (!this.caption) return;
+			const text = "Adjust space · tap to exit";
+			if (this.caption.textContent !== text) this.caption.setText(text);
+			return;
+		}
 		if (kind === "eraser" || kind === "lasso") {
 			if (!this.caption) return;
 			const text =
@@ -1070,7 +1090,7 @@ export class InkToolbar {
 	 */
 	private hostsOptions(kind: PopoverKind): boolean {
 		const s = this.host.getSettings();
-		return s.toolbarCollapsed && !this.host.isSlim() && (kind === "pen" || kind === "highlighter") && kind === s.tool;
+		return s.toolbarCollapsed && !this.host.isSlim() && !s.verticalSpace && (kind === "pen" || kind === "highlighter") && kind === s.tool;
 	}
 
 	private returnOptions(): void {
@@ -1111,6 +1131,9 @@ export class InkToolbar {
 				if (this.host.showMouseToggle) {
 					this.menuItem(el, "mouse-pointer-2", "Mouse draws", s.mouseDraws, () => set({ mouseDraws: !s.mouseDraws }));
 				}
+				this.menuItem(el, "unfold-vertical", "Adjust vertical space", s.verticalSpace, () =>
+					set({ verticalSpace: !s.verticalSpace }),
+				);
 				el.createDiv({ cls: "pl-pop-divider" });
 				// [Stage D]
 				this.menuItem(el, "file-down", "Include ink in PDF export", s.includeInkInPdf, () => set({ includeInkInPdf: !s.includeInkInPdf }));
@@ -1279,13 +1302,14 @@ export class InkToolbar {
 						el,
 						row.map(([shape, label]) => ({
 							label,
-							active: s.tool === "pen" && s.penShape === shape,
+							active: !s.verticalSpace && s.tool === "pen" && s.penShape === shape,
 							run: () => {
 								this.closePopover();
 								set({
 									tool: "pen",
 									penShape: shape,
 									mathMode: false,
+									verticalSpace: false,
 									...(shape !== "freehand" ? { ruler: false, setSquare: false, compass: false } : {}),
 								});
 							},
@@ -1294,6 +1318,10 @@ export class InkToolbar {
 						row.length === 4,
 					);
 				}
+				el.createDiv({ cls: "pl-pop-divider" });
+				this.menuItem(el, "unfold-vertical", "Adjust vertical space", s.verticalSpace, () =>
+					set({ verticalSpace: !s.verticalSpace }),
+				);
 				break;
 			case "pen":
 				this.title(el, "Pen");
@@ -1394,10 +1422,10 @@ export class InkToolbar {
 				this.segmented(
 					el,
 					[
-						{ label: "Pen", active: s.tool === "pen", run: () => set({ tool: "pen" }) },
-						{ label: "Eraser", active: s.tool === "eraser", run: () => set({ tool: "eraser" }) },
-						{ label: "Highlight", active: s.tool === "highlighter", run: () => set({ tool: "highlighter" }) },
-						{ label: "Lasso", active: s.tool === "lasso", run: () => set({ tool: "lasso" }) },
+						{ label: "Pen", active: !s.verticalSpace && s.tool === "pen", run: () => set({ tool: "pen", verticalSpace: false }) },
+						{ label: "Eraser", active: !s.verticalSpace && s.tool === "eraser", run: () => set({ tool: "eraser", verticalSpace: false }) },
+						{ label: "Highlight", active: !s.verticalSpace && s.tool === "highlighter", run: () => set({ tool: "highlighter", verticalSpace: false }) },
+						{ label: "Lasso", active: !s.verticalSpace && s.tool === "lasso", run: () => set({ tool: "lasso", verticalSpace: false }) },
 					],
 					"Tool",
 					true,
@@ -1409,7 +1437,9 @@ export class InkToolbar {
 					this.renderPaletteSwatches(el, "highlighter", s.highlighterPalette, s.highlighterColor);
 				}
 				this.menuItem(el, "undo-2", "Undo ink", false, () => this.host.undoInk(this.view));
-				this.toggle(el, "Formula mode (auto LaTeX)", s.mathMode, () => set({ mathMode: !s.mathMode }));
+				this.toggle(el, "Formula mode (auto LaTeX)", s.mathMode, () =>
+					set({ mathMode: !s.mathMode, ...(!s.mathMode ? { verticalSpace: false } : {}) }),
+				);
 				break;
 			}
 		}
@@ -1709,9 +1739,14 @@ export class InkToolbar {
 	private toolButton(parent: HTMLElement, tool: ActiveTool): void {
 		const b = this.button(parent, TOOL_ICONS[tool], TOOL_LABELS[tool], () => {
 			const s = this.host.getSettings();
+			if (s.verticalSpace) {
+				this.closePopover();
+				this.host.updateSettings({ tool, paperInput: "ink", verticalSpace: false, mathMode: false, penShape: "freehand" });
+				return;
+			}
 			if (s.paperInput && s.paperInput !== "ink") {
 				this.closePopover();
-				this.host.updateSettings({ tool, paperInput: "ink", mathMode: false });
+				this.host.updateSettings({ tool, paperInput: "ink", verticalSpace: false, mathMode: false });
 				return;
 			}
 			if (tool === "pen" && s.tool === "pen" && (s.mathMode || s.penShape !== "freehand")) {

@@ -94,6 +94,8 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		const raw: unknown = current ?? await this.loadPreviousSettings();
 		const rawLocal = this.loadLocal();
 		this.settings = { ...sanitizeSynced(raw, { isIosApp: Platform.isIosApp }), ...sanitizeLocal(rawLocal, Platform.isMobile) };
+		// Session-only tool mode: never start a session stuck in Adjust vertical space.
+		this.settings.verticalSpace = false;
 		// [Stage F] pre-F device settings: the desktop toolbar (now the slim Select bar) is shown — persist once.
 		if (current == null || needsLocalMigration(rawLocal)) this.saveLocal();
 		// M1 kept per-device and size keys in data.json (synced to every device): drop them once.
@@ -195,6 +197,30 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 
 	updateSettings(patch: Partial<PencilSettings>): void {
 		const effectivePatch: Partial<PencilSettings> = { ...patch };
+		if (patch.verticalSpace === true) {
+			effectivePatch.inkVisible = true;
+			effectivePatch.paperInput = "ink";
+			effectivePatch.mathMode = false;
+			effectivePatch.penShape = "freehand";
+			effectivePatch.ruler = false;
+			effectivePatch.setSquare = false;
+			effectivePatch.compass = false;
+			if (this.deskSelecting) this.deskSelecting = false;
+			for (const v of this.inkViews) v.clearSelection();
+		} else if (
+			this.settings.verticalSpace &&
+			(patch.tool !== undefined ||
+				patch.mathMode === true ||
+				(patch.penShape !== undefined && patch.penShape !== "freehand") ||
+				patch.ruler === true ||
+				patch.setSquare === true ||
+				patch.compass === true ||
+				patch.paperInput === "text" ||
+				patch.paperInput === "off" ||
+				patch.inkVisible === false)
+		) {
+			effectivePatch.verticalSpace = false;
+		}
 		if (patch.tool && !patch.paperInput && this.settings.paperInput !== "ink") effectivePatch.paperInput = "ink";
 		if (effectivePatch.tool !== undefined && effectivePatch.tool !== "pen") {
 			if (effectivePatch.mathMode === undefined && this.settings.mathMode) effectivePatch.mathMode = false;
@@ -411,12 +437,23 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		this.deskSelecting = on;
 		// Leaving Select drops what it selected (the lasso tool may still be the synced tool).
 		if (!on) for (const v of this.inkViews) v.clearSelection();
-		if (on && !this.settings.inkVisible) this.updateSettings({ inkVisible: true });
+		const patch: Partial<PencilSettings> = {};
+		if (on && !this.settings.inkVisible) patch.inkVisible = true;
+		if (on && this.settings.verticalSpace) patch.verticalSpace = false;
+		if (Object.keys(patch).length > 0) this.updateSettings(patch);
 		else this.refreshAll();
 	}
 
 	exitDeskSelect(): void {
 		this.setDeskSelect(false);
+	}
+
+	isVerticalSpaceActive(): boolean {
+		return this.settings.verticalSpace;
+	}
+
+	exitVerticalSpace(): void {
+		if (this.settings.verticalSpace) this.updateSettings({ verticalSpace: false });
 	}
 
 	deskSelect(): SelectMode | null {
@@ -623,6 +660,11 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 					...(next ? { setSquare: false, compass: false, tool: "pen", penShape: "freehand", inkVisible: true } : {}),
 				});
 			},
+		});
+		this.addCommand({
+			id: "toggle-vertical-space",
+			name: "Toggle adjust vertical space",
+			callback: () => this.updateSettings({ verticalSpace: !this.settings.verticalSpace }),
 		});
 		viewCommand("add-blank-page", "Add blank page space below note", (v) => this.addBlankPage(v));
 		viewCommand("zoom-in-page", "Zoom page in", (v) => this.zoomIn(v));

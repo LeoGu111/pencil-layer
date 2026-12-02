@@ -1809,9 +1809,56 @@ body.theme-dark {
 	box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--text-on-accent) 55%, transparent);
 }
 
-.ink-pages-toolbar.is-selecting .pl-capsule {
+.ink-pages-toolbar.is-selecting .pl-capsule,
+.ink-pages-toolbar.is-vertical-space .pl-capsule {
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: -1px;
+}
+
+/* Vertical Space ("Adjust vertical space"): resize cursor and live split-guide overlay. */
+.cm-scroller.pl-vertical-space,
+.cm-scroller.pl-vertical-space .cm-content,
+.cm-scroller.pl-vertical-space .cm-line {
+	cursor: ns-resize;
+}
+
+.ink-pages-overlay .pl-vs-line {
+	stroke: var(--interactive-accent);
+	stroke-width: 1.5px;
+	vector-effect: non-scaling-stroke;
+	pointer-events: none;
+}
+
+.ink-pages-overlay .pl-vs-line-origin {
+	stroke-dasharray: 5 4;
+	opacity: 0.65;
+}
+
+.ink-pages-overlay .pl-vs-line-active {
+	stroke-width: 2px;
+}
+
+.ink-pages-overlay .pl-vs-band {
+	fill: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+	pointer-events: none;
+}
+
+.ink-pages-overlay .pl-vs-band.is-closing {
+	fill: color-mix(in srgb, var(--text-warning, var(--text-muted)) 14%, transparent);
+}
+
+.ink-pages-overlay .pl-vs-badge {
+	fill: var(--interactive-accent);
+	font-size: 11px;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	font-family: var(--font-interface, sans-serif);
+	pointer-events: none;
+	user-select: none;
+}
+
+.ink-pages-overlay .pl-vs-badge.is-closing {
+	fill: var(--text-warning, var(--text-muted));
 }
 
 /* Select tool active: the note shows an arrow, never the text cursor (presses never reach the editor). */

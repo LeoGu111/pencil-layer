@@ -476,6 +476,16 @@ describe("Apple Pencil feel, tilt & gestures settings", () => {
 		expect(Object.keys(splitPatch({ tapToType: false }).local)).toEqual(["tapToType"]);
 	});
 
+	it("stores per-device verticalSpace cleanly in local storage (defaults false)", () => {
+		expect(defaultLocal(true).verticalSpace).toBe(false);
+		expect(defaultLocal(false).verticalSpace).toBe(false);
+		expect(sanitizeLocal({ verticalSpace: true }, true).verticalSpace).toBe(true);
+		expect(sanitizeLocal({ verticalSpace: "yes" }, false).verticalSpace).toBe(false);
+		const { local, synced } = splitPatch({ verticalSpace: true });
+		expect(local).toEqual({ verticalSpace: true });
+		expect(synced).toEqual({});
+	});
+
 	it("uses valid Gemini 2.5 Developer API models by default and migrates broken legacy IDs", () => {
 		expect(DEFAULT_GEMINI_MODEL).toBe("gemini-2.5-flash");
 		expect(defaultLocal(true).geminiModel).toBe("gemini-2.5-flash");

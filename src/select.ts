@@ -66,7 +66,7 @@ export function pickTopmost<S extends { tool: Tool }>(strokes: readonly S[], hit
 // Keyboard routing
 // -------------------------------------------------------------------------------------------------
 
-export type InkKeyAction = "deselect" | "exit-select" | "delete" | "copy" | "cut" | "paste" | "duplicate";
+export type InkKeyAction = "deselect" | "exit-select" | "exit-vertical-space" | "delete" | "copy" | "cut" | "paste" | "duplicate";
 
 export interface KeyInput {
 	key: string;
@@ -86,6 +86,8 @@ export interface KeyContext {
 	hasSelection: boolean;
 	/** The desktop Select tool is active in that leaf. */
 	selectActive: boolean;
+	/** Vertical Space ("Adjust vertical space") mode is active. */
+	verticalSpaceActive?: boolean;
 	/** The plugin-internal ink clipboard holds strokes. */
 	clipboardFull: boolean;
 	/**
@@ -108,6 +110,7 @@ export function routeInkKey(k: KeyInput, ctx: KeyContext): InkKeyAction | null {
 		if (k.shift) return null;
 		if (key === "Escape") {
 			if (ctx.hasSelection) return "deselect";
+			if (ctx.verticalSpaceActive) return "exit-vertical-space";
 			// A second Escape leaves the Select tool (the key still reaches Obsidian: see caller).
 			return ctx.selectActive ? "exit-select" : null;
 		}
