@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { MarkdownView } from "obsidian";
-import { defaultLocal, DEFAULT_SYNCED, PencilSettings } from "../src/settings";
+import { defaultLocal, DEFAULT_SYNCED, PencilSettings, strokeParams } from "../src/settings";
 
 vi.mock("obsidian", async (importOriginal) => {
 	const actual = await importOriginal<Record<string, unknown>>();
@@ -34,6 +34,9 @@ class MockEl extends MockNode {
 	readonly classes = new Set<string>();
 	readonly dataset: Record<string, string> = {};
 	readonly style: Record<string, string> = {};
+	type = "";
+	className = "";
+	value = "";
 	private readonly listeners = new Map<string, Set<(e: unknown) => void>>();
 	private text = "";
 	ownerDocument: MockDoc;
@@ -225,6 +228,9 @@ class MockEl extends MockNode {
 
 class MockDoc {
 	private readonly listeners = new Map<string, Set<(e: unknown) => void>>();
+	createElement(tag: string): MockEl {
+		return new MockEl(tag, this);
+	}
 	createElementNS(_ns: string, tag: string): MockEl {
 		return new MockEl(tag, this);
 	}
@@ -633,5 +639,91 @@ describe("InkToolbar UX (issue #13)", () => {
 		const colorPop = h.popover();
 		expect(colorPop).not.toBeNull();
 		expect(colorPop!.hasClass("pl-popover-color")).toBe(true);
+	});
+
+	it("binds distinct feel, dashed style, width, and pinned color to the 3 preset slots and supports Pen popover favorites", () => {
+		const h = createHarness({ isMobile: true });
+		const variants = h.visibleButtons().filter((b) => b.hasClass("pl-variant"));
+		expect(variants).toHaveLength(3);
+		const colorBtns = h.visibleButtons().filter((b) => b.hasClass("pl-color"));
+
+		// Pin slot 1 (Thin) to Black ("ink") first so all 3 STEM presets have explicit bound colors.
+		clickEl(variants[0]); // open Pen popover for Thin (already active)
+		const pinThin = h.popover()!.findAll((el) => el.hasClass("pl-pop-toggle") && el.textContent.includes("Pin color to slot"))[0];
+		clickEl(pinThin);
+		expect(h.getSettings().penSlots.thin).toEqual({ style: null, color: "ink" });
+		clickEl(h.visibleButtons().find((b) => b.dataset.tool === "pen")!); // close Pen popover
+
+		// Customize slot 3 (Thick): Fountain feel + Blue pinned color.
+		clickEl(variants[2]);
+		expect(h.getSettings().penPreset).toBe("thick");
+		clickEl(variants[2]); // tapping active preset opens Pen popover
+		const penPop = h.popover()!;
+		expect(penPop).not.toBeNull();
+		expect(penPop.hasClass("pl-popover-pen")).toBe(true);
+		clickEl(penPop.findAll((el) => el.getAttribute("aria-label") === "Fountain")[0]);
+		clickEl(colorBtns[2]); // select Blue (#03468F) while Pen popover remains open
+		const pinRow = h.popover()!.findAll((el) => el.hasClass("pl-pop-toggle") && el.textContent.includes("Pin color to slot"))[0];
+		expect(pinRow).toBeDefined();
+		clickEl(pinRow);
+		expect(h.getSettings().penSlots.thick).toEqual({ style: "notes", color: "#03468F" });
+		clickEl(h.visibleButtons().find((b) => b.dataset.tool === "pen")!); // close Pen popover
+
+		// Customize slot 2 (Dashed): Red pinned color.
+		clickEl(variants[1]);
+		expect(h.getSettings().penPreset).toBe("dashed");
+		clickEl(colorBtns[1]); // Red (#FF0000)
+		clickEl(variants[1]); // open Pen popover for Dashed
+		const pinDashed = h.popover()!.findAll((el) => el.hasClass("pl-pop-toggle") && el.textContent.includes("Pin color to slot"))[0];
+		clickEl(pinDashed);
+		expect(h.getSettings().penSlots.dashed).toEqual({ style: null, color: "#FF0000" });
+
+		// Toggle Dashed line off (switches to active solid feel) and back on.
+		const dashedToggle = h.popover()!.findAll((el) => el.hasClass("pl-pop-toggle") && el.textContent.includes("Dashed line"))[0];
+		clickEl(dashedToggle);
+		expect(h.getSettings().penSlots.dashed.style).toBe("notes");
+		clickEl(h.popover()!.findAll((el) => el.hasClass("pl-pop-toggle") && el.textContent.includes("Dashed line"))[0]);
+		expect(h.getSettings().penSlots.dashed.style).toBe("dashed");
+
+		// Save current dashed red pen to favorites, and verify tapping a favorite chip applies it.
+		const saveFav = h.popover()!.findAll((el) => el.hasClass("pl-fav-pin"))[0];
+		clickEl(saveFav);
+		expect(h.getSettings().penFavorites.some((f) => f.feel === "dashed" && f.color === "#FF0000")).toBe(true);
+		const fineChip = h.popover()!.findAll((el) => el.hasClass("pl-fav-chip") && el.textContent.includes("Fine"))[0];
+		expect(fineChip).toBeDefined();
+		clickEl(fineChip);
+		expect(strokeParams(h.getSettings(), "pen")).toEqual({ tool: "pen", color: "ink", size: 1.6, style: "ball" });
+		// Restore dashed red via the saved favorite chip so slot 2 returns to dashed red.
+		const savedDashedChip = h.popover()!.findAll((el) => el.hasClass("pl-fav-chip") && el.textContent.includes("Dashed"))[0];
+		expect(savedDashedChip).toBeDefined();
+		clickEl(savedDashedChip);
+		expect(strokeParams(h.getSettings(), "pen")).toEqual({ tool: "pen", color: "#FF0000", size: 1.6, style: "dashed" });
+
+		// Switching between the 3 preset buttons switches feel, dash, width, and color in 1 tap.
+		clickEl(variants[0]); // thin -> Ballpoint, Black ("ink")
+		expect(strokeParams(h.getSettings(), "pen")).toEqual({ tool: "pen", color: "ink", size: 1.6, style: "ball" });
+		clickEl(variants[2]); // thick -> Fountain, Blue (#03468F)
+		expect(strokeParams(h.getSettings(), "pen")).toEqual({ tool: "pen", color: "#03468F", size: 2.7, style: "notes" });
+		clickEl(variants[1]); // dashed -> Dashed, Red (#FF0000)
+		expect(strokeParams(h.getSettings(), "pen")).toEqual({ tool: "pen", color: "#FF0000", size: 1.6, style: "dashed" });
+
+		// Preset button SVG previews display each slot's own bound color.
+		expect(variants[0].findAll((el) => el.tagName === "path")[0].style.stroke).toBe("var(--pl-ink, var(--text-normal))");
+		expect(variants[1].findAll((el) => el.tagName === "path")[0].style.stroke).toBe("#FF0000");
+		expect(variants[2].findAll((el) => el.tagName === "path")[0].style.stroke).toBe("#03468F");
+
+		// Custom hex color input updates both palette slot and pinned slot color.
+		clickEl(colorBtns[1]); // already active Red -> opens Color popover
+		const colorPop = h.popover()!;
+		const hexInput = colorPop.findAll((el) => el.tagName === "input")[0];
+		expect(hexInput).toBeDefined();
+		hexInput.value = "#2563eb";
+		hexInput.dispatchEvent({ type: "change" });
+		expect(h.getSettings().penPalette[1]).toBe("#2563EB");
+		expect(h.getSettings().penSlots.dashed.color).toBe("#2563EB");
+
+		// Main toolbar capsule still renders zero .pl-fav-slot / .pl-fav-add buttons.
+		expect(h.visibleButtons().find((b) => b.hasClass("pl-fav-add"))).toBeUndefined();
+		expect(h.visibleButtons().filter((b) => b.hasClass("pl-fav-slot"))).toHaveLength(0);
 	});
 });

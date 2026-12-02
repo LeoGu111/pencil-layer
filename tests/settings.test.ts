@@ -3,6 +3,7 @@ import {
 	DEFAULT_GEMINI_MODEL,
 	DEFAULT_MATH_AUTO_DELAY_MS,
 	DEFAULT_PEN_FAVORITES,
+	DEFAULT_PEN_SLOTS,
 	DEFAULT_PEN_WIDTHS,
 	DEFAULT_SYNCED,
 	GEMINI_MODELS,
@@ -12,16 +13,25 @@ import {
 	MATH_AUTO_DELAY_MIN,
 	PEN_COLORS,
 	SETTINGS_VERSION,
+	applyPenColorPatch,
+	applyPenFavoritePatch,
 	defaultLocal,
+	effectivePenColor,
+	effectivePenStyle,
 	erasable,
 	lassoSelects,
 	localOnly,
+	pinPenSlotColorPatch,
 	toolTap,
 	sanitizeGeminiModel,
 	sanitizeHoldMs,
 	sanitizeLocal,
 	sanitizeMathAutoDelayMs,
 	sanitizePenFavorites,
+	sanitizePenSlots,
+	saveCurrentPenFavoritePatch,
+	selectPenPresetPatch,
+	setPenSlotStylePatch,
 	needsLocalMigration,
 	resolveGeminiApiKey,
 	sanitizeSynced,
@@ -622,5 +632,89 @@ describe("Apple Pencil feel, tilt & gestures settings", () => {
 		expect(legacy.penColor).toBe("ink");
 		expect(legacy.highlighterColor).toBe(HIGHLIGHTER_COLORS[0].value);
 		expect(legacy.penPalette).toEqual(PEN_COLORS.map((c) => c.value));
+	});
+
+	it("sanitizes per-slot pen bindings (penSlots) and resolves independent STEM presets", () => {
+		expect(DEFAULT_SYNCED.penSlots).toEqual(DEFAULT_PEN_SLOTS);
+		expect(sanitizePenSlots(null)).toEqual(DEFAULT_PEN_SLOTS);
+
+		const customSlots = sanitizeSynced({
+			settingsVersion: 4,
+			penSlots: {
+				thin: { style: "ball", color: "ink" },
+				dashed: { style: "dashed", color: "#FF0000" },
+				thick: { style: "notes", color: "#0EA5E9" },
+			},
+			penWidths: { thin: 1.4, dashed: 1.6, thick: 3.2 },
+		});
+		expect(customSlots.penSlots).toEqual({
+			thin: { style: "ball", color: "ink" },
+			dashed: { style: "dashed", color: "#FF0000" },
+			thick: { style: "notes", color: "#0EA5E9" },
+		});
+		expect(strokeParams({ ...customSlots, penPreset: "thin" }, "pen")).toEqual({
+			tool: "pen",
+			color: "ink",
+			size: 1.4,
+			style: "ball",
+		});
+		expect(strokeParams({ ...customSlots, penPreset: "dashed" }, "pen")).toEqual({
+			tool: "pen",
+			color: "#FF0000",
+			size: 1.6,
+			style: "dashed",
+		});
+		expect(strokeParams({ ...customSlots, penPreset: "thick" }, "pen")).toEqual({
+			tool: "pen",
+			color: "#0EA5E9",
+			size: 3.2,
+			style: "notes",
+		});
+
+		// Invalid styles or legacy custom hex colors are rejected safely.
+		const invalid = sanitizePenSlots({
+			thin: { style: "crayon", color: "not-a-hex" },
+			dashed: { style: "pencil", color: "#2563EB" },
+		}, true);
+		expect(invalid).toEqual({
+			thin: { style: null, color: null },
+			dashed: { style: "pencil", color: null },
+			thick: { style: null, color: null },
+		});
+	});
+
+	it("preserves uncustomized slot feels and pinned colors across preset switches and favorite save/apply", () => {
+		let s = { ...DEFAULT_SYNCED };
+		// Customize thick slot to Fountain without clobbering thin slot's Ballpoint feel.
+		s = { ...s, ...selectPenPresetPatch(s, "thick") };
+		s = { ...s, ...setPenSlotStylePatch(s, "thick", "notes") };
+		expect(s.penSlots.thin.style).toBe("ball");
+		expect(s.penSlots.thick.style).toBe("notes");
+		expect(effectivePenStyle(s, "thin")).toBe("ball");
+		expect(effectivePenStyle(s, "thick")).toBe("notes");
+
+		// Pin Blue to thick and Red to dashed, leaving thin unpinned ("ink").
+		s = { ...s, ...pinPenSlotColorPatch(s, "thick", "#03468F") };
+		s = { ...s, ...pinPenSlotColorPatch(s, "dashed", "#FF0000") };
+		expect(effectivePenColor(s, "thin")).toBe("ink");
+		expect(effectivePenColor(s, "thick")).toBe("#03468F");
+		expect(effectivePenColor(s, "dashed")).toBe("#FF0000");
+
+		// Changing color while pinned slot is active updates only that slot, not unpinned slots.
+		s = { ...s, ...applyPenColorPatch(s, "#0EA5E9") };
+		expect(effectivePenColor(s, "thick")).toBe("#0EA5E9");
+		expect(effectivePenColor(s, "thin")).toBe("ink");
+
+		// Switching back to thin restores thin's feel ("ball") and unpinned color ("ink").
+		s = { ...s, ...selectPenPresetPatch(s, "thin") };
+		expect(s.penFeel).toBe("ball");
+		expect(strokeParams(s, "pen")).toEqual({ tool: "pen", color: "ink", size: 1.6, style: "ball" });
+
+		// Save dashed red as a favorite and apply a fountain favorite onto thick.
+		s = { ...s, ...selectPenPresetPatch(s, "dashed") };
+		s = { ...s, ...saveCurrentPenFavoritePatch(s) };
+		expect(s.penFavorites.some((f) => f.feel === "dashed" && f.color === "#FF0000")).toBe(true);
+		s = { ...s, ...applyPenFavoritePatch(s, DEFAULT_PEN_FAVORITES[1]) };
+		expect(strokeParams(s, "pen")).toEqual({ tool: "pen", color: "#03468F", size: 2.0, style: "notes" });
 	});
 });

@@ -1709,7 +1709,7 @@ export class InkView implements PluginValue {
 			const mult = tiltWidthMultiplier(tilt, params.style, "pen");
 			const rad = Math.max(2.2, params.size * 0.65 * mult);
 			rEl.setAttribute("r", String(rad));
-			const pc = cssColor(settings.penColor, "pen");
+			const pc = cssColor(params.color, "pen");
 			rEl.setCssProps({ stroke: pc, fill: pc });
 			// Check proximity to active geometry guides for immediate visual snap feedback.
 			const nearEdge =

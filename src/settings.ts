@@ -36,6 +36,8 @@ export type ActiveTool = Tool | "eraser" | "lasso";
 export type PenPreset = "thin" | "dashed" | "thick";
 export type HighlighterWidth = "normal" | "wide";
 export type PenFeel = "ball" | "notes" | "pencil" | "marker" | "calligraphy";
+/** Style bound to one of the 3 toolbar pen preset slots or a favorite (`PenFeel` or `"dashed"`). */
+export type PenSlotStyle = PenFeel | "dashed";
 /** Stage E eraser: "stroke" removes whole strokes, "precise" erases only the part touched. */
 export type EraserMode = "stroke" | "precise";
 export type EraserSize = "s" | "m" | "l";
@@ -52,10 +54,19 @@ export interface PenWidths {
 	thick: number;
 }
 
+export interface PenSlotConfig {
+	/** Optional style override for this preset slot; `null` inherits `penFeel` (or `"dashed"` for `dashed`). */
+	style: PenSlotStyle | null;
+	/** Optional bound color (`"ink"` or `#RRGGBB`); `null` uses the shared `penColor`. */
+	color: string | null;
+}
+
+export type PenSlots = Record<PenPreset, PenSlotConfig>;
+
 export interface PenFavorite {
 	id: string;
 	label: string;
-	feel: PenFeel;
+	feel: PenSlotStyle;
 	color: string;
 	width: number;
 }
@@ -73,7 +84,9 @@ export interface SyncedSettings {
 	penFeel: PenFeel;
 	/** On-screen widths in px of the three pen presets. */
 	penWidths: PenWidths;
-	/** Quick-access pen favorite slots (1..4 presets of feel, color, and width). */
+	/** Optional per-preset style and pinned color bindings for the 3 toolbar pen slots. */
+	penSlots: PenSlots;
+	/** Quick-access pen favorite slots (1..4 presets of feel/style, color, and width). */
 	penFavorites: PenFavorite[];
 	inkVisible: boolean;
 	/** Draw and hold to snap to a shape (pen only). */
@@ -289,6 +302,20 @@ export const DEFAULT_PEN_WIDTHS: Readonly<PenWidths> = { thin: 1.6, dashed: 1.6,
 export const PEN_WIDTH_MIN = 0.5;
 export const PEN_WIDTH_MAX = 20;
 
+export const DEFAULT_PEN_SLOTS: Readonly<PenSlots> = {
+	thin: { style: null, color: null },
+	dashed: { style: null, color: null },
+	thick: { style: null, color: null },
+};
+
+export function clonePenSlots(slots: Readonly<PenSlots> = DEFAULT_PEN_SLOTS): PenSlots {
+	return {
+		thin: { ...slots.thin },
+		dashed: { ...slots.dashed },
+		thick: { ...slots.thick },
+	};
+}
+
 export const DEFAULT_PEN_FAVORITES: readonly PenFavorite[] = [
 	{ id: "fav-1", label: "Fine", feel: "ball", color: "ink", width: 1.6 },
 	{ id: "fav-2", label: "Fountain", feel: "notes", color: "#03468F", width: 2.0 },
@@ -347,6 +374,7 @@ export const DEFAULT_SYNCED: Readonly<SyncedSettings> = {
 	highlighterWidth: "normal",
 	penFeel: "ball",
 	penWidths: DEFAULT_PEN_WIDTHS,
+	penSlots: clonePenSlots(),
 	penFavorites: DEFAULT_PEN_FAVORITES.map((f) => ({ ...f })),
 	inkVisible: true,
 	shapeSnap: true,
@@ -414,6 +442,7 @@ const TOOLS: readonly ActiveTool[] = ["pen", "highlighter", "eraser", "lasso"];
 const PRESETS: readonly PenPreset[] = ["thin", "dashed", "thick"];
 const HL_WIDTHS: readonly HighlighterWidth[] = ["normal", "wide"];
 const FEELS: readonly PenFeel[] = ["ball", "notes", "pencil", "marker", "calligraphy"];
+const SLOT_STYLES: readonly PenSlotStyle[] = [...FEELS, "dashed"];
 const EDGES: readonly ToolbarEdge[] = ["top", "bottom", "left", "right"];
 const ERASER_MODES: readonly EraserMode[] = ["stroke", "precise"];
 const ERASER_SIZES: readonly EraserSize[] = ["s", "m", "l"];
@@ -478,6 +507,22 @@ export function sanitizeMathAutoDelayMs(v: unknown, fallback = DEFAULT_MATH_AUTO
 	return Math.min(Math.max(Math.round(n), MATH_AUTO_DELAY_MIN), MATH_AUTO_DELAY_MAX);
 }
 
+/** Sanitize per-slot preset bindings (`thin`, `dashed`, `thick`). */
+export function sanitizePenSlots(raw: unknown, legacy = false): PenSlots {
+	const r = asObject(raw);
+	const clean = (preset: PenPreset): PenSlotConfig => {
+		const slot = asObject(r[preset]);
+		const style = SLOT_STYLES.includes(slot.style as PenSlotStyle) ? (slot.style as PenSlotStyle) : null;
+		const color = isValidToolColor(PEN_COLORS, slot.color, legacy) ? slot.color : null;
+		return { style, color };
+	};
+	return {
+		thin: clean("thin"),
+		dashed: clean("dashed"),
+		thick: clean("thick"),
+	};
+}
+
 /** Sanitize quick-access pen favorites (1..4 items), falling back to `DEFAULT_PEN_FAVORITES` on invalid input. */
 export function sanitizePenFavorites(raw: unknown): PenFavorite[] {
 	if (
@@ -494,7 +539,7 @@ export function sanitizePenFavorites(raw: unknown): PenFavorite[] {
 		return {
 			id: typeof obj.id === "string" && obj.id.trim() !== "" ? obj.id.trim() : def.id,
 			label: typeof obj.label === "string" && obj.label.trim() !== "" ? obj.label.trim() : def.label,
-			feel: FEELS.includes(obj.feel as PenFeel) ? (obj.feel as PenFeel) : def.feel,
+			feel: SLOT_STYLES.includes(obj.feel as PenSlotStyle) ? (obj.feel as PenSlotStyle) : def.feel,
 			color: isValidToolColor(PEN_COLORS, obj.color, false) ? obj.color : def.color,
 			width: sanitizeWidth(obj.width, def.width),
 		};
@@ -537,6 +582,7 @@ export function sanitizeSynced(raw: unknown, opts?: { isIosApp?: boolean }): Syn
 			dashed: sanitizeWidth(w.dashed ?? w.dotted, DEFAULT_PEN_WIDTHS.dashed),
 			thick: sanitizeWidth(w.thick, DEFAULT_PEN_WIDTHS.thick),
 		},
+		penSlots: sanitizePenSlots(r.penSlots, legacy),
 		penFavorites: sanitizePenFavorites(r.penFavorites),
 		inkVisible: typeof r.inkVisible === "boolean" ? r.inkVisible : DEFAULT_SYNCED.inkVisible,
 		shapeSnap: typeof r.shapeSnap === "boolean" ? r.shapeSnap : DEFAULT_SYNCED.shapeSnap,
@@ -659,15 +705,122 @@ export interface StrokeParams {
 	style?: PenStyle;
 }
 
+export const PEN_SLOT_STYLE_LABELS: Readonly<Record<PenSlotStyle, string>> = {
+	ball: "Ballpoint",
+	notes: "Fountain",
+	pencil: "Pencil",
+	marker: "Marker",
+	calligraphy: "Calligraphy",
+	dashed: "Dashed",
+};
+
+/** Resolved stroke style for a preset slot, falling back to `penFeel` (or `"dashed"` for `dashed`). */
+export function effectivePenStyle(s: Pick<SyncedSettings, "penFeel" | "penSlots">, preset: PenPreset): PenSlotStyle {
+	const custom = s.penSlots?.[preset]?.style;
+	if (custom) return custom;
+	return preset === "dashed" ? "dashed" : s.penFeel;
+}
+
+/** Resolved color for a preset slot (`"ink"` or hex), falling back to the shared `penColor`. */
+export function effectivePenColor(s: Pick<SyncedSettings, "penColor" | "penSlots">, preset: PenPreset): string {
+	return s.penSlots?.[preset]?.color ?? s.penColor;
+}
+
+/** Patch to switch the active pen preset slot and sync `penFeel` if the target slot binds a feel. */
+export function selectPenPresetPatch(s: SyncedSettings, preset: PenPreset): Partial<SyncedSettings> {
+	const slotStyle = s.penSlots?.[preset]?.style;
+	if (slotStyle && slotStyle !== "dashed") {
+		return { penPreset: preset, penFeel: slotStyle };
+	}
+	return { penPreset: preset };
+}
+
+/**
+ * Bind `style` to `preset`, preserving the previous `penFeel` on any other uncustomized non-dashed
+ * slot so changing one slot's feel doesn't silently alter the others.
+ */
+export function setPenSlotStylePatch(
+	s: SyncedSettings,
+	preset: PenPreset,
+	style: PenSlotStyle,
+): Partial<SyncedSettings> {
+	const slots = clonePenSlots(s.penSlots ?? DEFAULT_PEN_SLOTS);
+	for (const k of PRESETS) {
+		if (k !== preset && k !== "dashed" && slots[k].style === null) {
+			slots[k].style = s.penFeel;
+		}
+	}
+	slots[preset].style = style;
+	return style === "dashed" ? { penSlots: slots } : { penSlots: slots, penFeel: style };
+}
+
+/** Pin (`color !== null`) or unpin (`color === null`) a color on a pen preset slot. */
+export function pinPenSlotColorPatch(
+	s: SyncedSettings,
+	preset: PenPreset,
+	color: string | null,
+): Partial<SyncedSettings> {
+	const slots = clonePenSlots(s.penSlots ?? DEFAULT_PEN_SLOTS);
+	slots[preset].color = color;
+	return { penSlots: slots };
+}
+
+/** Apply a chosen pen color to the active preset's pinned color (if pinned) or shared `penColor`. */
+export function applyPenColorPatch(s: SyncedSettings, color: string): Partial<SyncedSettings> {
+	const activeSlot = s.penSlots?.[s.penPreset];
+	if (activeSlot && activeSlot.color !== null) {
+		const slots = clonePenSlots(s.penSlots);
+		slots[s.penPreset].color = color;
+		return { penSlots: slots };
+	}
+	return { penColor: color };
+}
+
+/** Apply a saved favorite onto the active pen preset slot (width, feel/style, and color). */
+export function applyPenFavoritePatch(s: SyncedSettings, fav: PenFavorite): Partial<SyncedSettings> {
+	const stylePatch = setPenSlotStylePatch(s, s.penPreset, fav.feel);
+	const slots = clonePenSlots(stylePatch.penSlots ?? s.penSlots);
+	const colorPinned = slots[s.penPreset].color !== null;
+	if (colorPinned) slots[s.penPreset].color = fav.color;
+	return {
+		...stylePatch,
+		penSlots: slots,
+		tool: "pen",
+		penWidths: { ...s.penWidths, [s.penPreset]: fav.width },
+		...(colorPinned ? {} : { penColor: fav.color }),
+	};
+}
+
+/** Save the current pen slot's `{ feel, color, width }` into `penFavorites` (up to 4 entries). */
+export function saveCurrentPenFavoritePatch(s: SyncedSettings): Partial<SyncedSettings> {
+	const feel = effectivePenStyle(s, s.penPreset);
+	const color = effectivePenColor(s, s.penPreset);
+	const width = s.penWidths[s.penPreset];
+	const label = PEN_SLOT_STYLE_LABELS[feel];
+	const matchIdx = s.penFavorites.findIndex(
+		(f) => f.feel === feel && f.color.toLowerCase() === color.toLowerCase(),
+	);
+	let next: PenFavorite[];
+	if (matchIdx >= 0) {
+		next = s.penFavorites.map((f, i) => (i === matchIdx ? { ...f, label, width } : f));
+	} else if (s.penFavorites.length < 4) {
+		next = [...s.penFavorites, { id: `fav-${s.penFavorites.length + 1}`, label, feel, color, width }];
+	} else {
+		const lastIdx = s.penFavorites.length - 1;
+		next = s.penFavorites.map((f, i) => (i === lastIdx ? { ...f, label, feel, color, width } : f));
+	}
+	return { penFavorites: next };
+}
+
 /** Parameters for a new stroke drawn with `tool` under the current settings. */
 export function strokeParams(s: SyncedSettings, tool: Tool): StrokeParams {
 	if (tool === "highlighter") {
 		return { tool, color: s.highlighterColor, size: HIGHLIGHTER_WIDTHS[s.highlighterWidth] };
 	}
 	const size = s.penWidths[s.penPreset];
-	// Dashed is always ballpoint-rendered; the "pen feel" applies to Thin/Thick.
-	const style: PenStyle = s.penPreset === "dashed" ? "dashed" : s.penFeel;
-	return { tool, color: s.penColor, size, style };
+	const style: PenStyle = effectivePenStyle(s, s.penPreset);
+	const color = effectivePenColor(s, s.penPreset);
+	return { tool, color, size, style };
 }
 
 /**
