@@ -36,6 +36,7 @@ import {
 	ActiveTool,
 	DEFAULT_MATH_AUTO_DELAY_MS,
 	DEFAULT_PEN_WIDTHS,
+	PenFeel,
 	PenWidths,
 	PencilSettings,
 	DEFAULT_HOLD_MS,
@@ -56,6 +57,7 @@ import {
 	sanitizeMathAutoDelayMs,
 	sanitizeSynced,
 	sanitizeWidth,
+	setPenSlotStylePatch,
 	splitPatch,
 	syncedOnly,
 	toggleEraser,
@@ -832,6 +834,14 @@ export class InkPagesSettingTab extends PluginSettingTab {
 		if (key === "mathAutoDelayMs") {
 			const n = sanitizeMathAutoDelayMs(value, NaN);
 			if (!Number.isNaN(n)) this.plugin.updateSettings({ mathAutoDelayMs: n });
+			return;
+		}
+		if (key === "penFeel") {
+			const feel = value as PenFeel;
+			const slotStyle = s.penSlots?.[s.penPreset]?.style;
+			this.plugin.updateSettings(
+				slotStyle && slotStyle !== "dashed" ? setPenSlotStylePatch(s, s.penPreset, feel) : { penFeel: feel },
+			);
 			return;
 		}
 		if (key === "screenshotFolder") {

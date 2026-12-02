@@ -707,4 +707,37 @@ describe("toolbar popover outside dismissal", () => {
 		expect(leafEl.querySelector(".pl-popover")).toBeNull();
 		expect(addStroke).toHaveBeenCalledTimes(2);
 	});
+
+	it("draws strokes with each preset slot's bound feel and custom color when switching presets", () => {
+		const { contentDOM, addStroke, dispatchPointer, openPopoverButton } = setupScene({
+			tool: "pen",
+			penDevice: true,
+			mouseDraws: false,
+			penSlots: {
+				thin: { style: "ball", color: "ink" },
+				dashed: { style: "dashed", color: "#2563EB" },
+				thick: { style: "notes", color: "#007355" },
+			},
+		});
+
+		// Draw with Thin (Ballpoint, Black)
+		dispatchPointer(contentDOM, "pointerdown", { pointerType: "pen", pointerId: 10, clientX: 20, clientY: 40 });
+		dispatchPointer(contentDOM, "pointermove", { pointerType: "pen", pointerId: 10, clientX: 80, clientY: 45 });
+		dispatchPointer(contentDOM, "pointerup", { pointerType: "pen", pointerId: 10, clientX: 80, clientY: 45 });
+		expect(addStroke.mock.calls[0]?.[1]).toMatchObject({ style: "ball", color: "ink", size: 1.6 });
+
+		// Switch to Thick preset button on the toolbar and draw (Fountain, #007355)
+		openPopoverButton("Thick pen");
+		dispatchPointer(contentDOM, "pointerdown", { pointerType: "pen", pointerId: 11, clientX: 20, clientY: 90 });
+		dispatchPointer(contentDOM, "pointermove", { pointerType: "pen", pointerId: 11, clientX: 85, clientY: 95 });
+		dispatchPointer(contentDOM, "pointerup", { pointerType: "pen", pointerId: 11, clientX: 85, clientY: 95 });
+		expect(addStroke.mock.calls[1]?.[1]).toMatchObject({ style: "notes", color: "#007355", size: 2.7 });
+
+		// Switch to Dashed preset button and draw (Dashed, custom #2563EB)
+		openPopoverButton("Dashed pen");
+		dispatchPointer(contentDOM, "pointerdown", { pointerType: "pen", pointerId: 12, clientX: 20, clientY: 140 });
+		dispatchPointer(contentDOM, "pointermove", { pointerType: "pen", pointerId: 12, clientX: 90, clientY: 145 });
+		dispatchPointer(contentDOM, "pointerup", { pointerType: "pen", pointerId: 12, clientX: 90, clientY: 145 });
+		expect(addStroke.mock.calls[2]?.[1]).toMatchObject({ style: "dashed", color: "#2563EB", size: 1.6 });
+	});
 });
