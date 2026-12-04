@@ -66,6 +66,12 @@ function memoryAdapter(): InkAdapter {
 			files.set(p, data);
 			return Promise.resolve();
 		},
+		rename: async (p, to) => {
+			const data = files.get(p);
+			if (data === undefined) throw new Error(`ENOENT: ${p}`);
+			files.delete(p);
+			files.set(to, data);
+		},
 		remove: (p) => {
 			files.delete(p);
 			return Promise.resolve();
