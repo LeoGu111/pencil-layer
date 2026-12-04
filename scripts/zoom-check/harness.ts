@@ -87,6 +87,10 @@ class MemAdapter implements InkAdapter {
 	async remove(p: string) {
 		this.files.delete(p);
 	}
+	async rename(p: string, to: string) {
+		this.files.set(to, await this.read(p));
+		this.files.delete(p);
+	}
 	async mkdir() {}
 }
 const store = new InkStore(new MemAdapter());

@@ -85,6 +85,7 @@ function createHarness(opts: HarnessOptions = {}) {
 			return Promise.resolve();
 		}),
 	};
+	const metadataCache = { on: vi.fn(() => ({})), getCache: vi.fn(() => null) };
 
 	const workspace = {
 		on: vi.fn(() => ({})),
@@ -96,6 +97,7 @@ function createHarness(opts: HarnessOptions = {}) {
 	const app = {
 		vault,
 		fileManager,
+		metadataCache,
 		workspace,
 		scope: {},
 		keymap: { pushScope: vi.fn(), popScope: vi.fn() },
@@ -181,6 +183,29 @@ describe("InkPagesPlugin settings lifecycle", () => {
 		await desktop.plugin.onload();
 		expect(desktop.plugin.settings.scribbleErase).toBe(true);
 		expect(desktop.plugin.settings.doubleTapEraser).toBe(false);
+	});
+
+	it("toggles the note property through the command without changing another note", async () => {
+		const h = createHarness();
+		const file = Object.assign(new TFile(), { path: "Notes/A.md", extension: "md" });
+		const properties = { title: "Test note" };
+		const processFrontMatter = vi.fn(async (_file: TFile, edit: (data: object) => void) => edit(properties));
+		Object.assign(h.app.fileManager, { processFrontMatter });
+		vi.spyOn(h.app.workspace, "getActiveViewOfType").mockReturnValue({ file } as never);
+		vi.spyOn(h.app.metadataCache, "getCache").mockImplementation((path) => path === file.path
+			? { frontmatter: properties }
+			: null);
+		const commands = vi.spyOn(h.plugin, "addCommand");
+		await h.plugin.onload();
+		const command = commands.mock.calls.map(([cmd]) => cmd).find(cmd => cmd.id === "toggle-note-ink");
+		expect(h.plugin.isNoteEnabled(file.path)).toBe(true);
+		expect(command?.checkCallback?.(false)).toBe(true);
+		expect(processFrontMatter).toHaveBeenCalledExactlyOnceWith(file, expect.any(Function));
+		expect(properties).toEqual({ title: "Test note", "ink-pages": false });
+		expect(h.plugin.isNoteEnabled(file.path)).toBe(false);
+		expect(h.plugin.isNoteEnabled("Notes/B.md")).toBe(true);
+		expect(command?.checkCallback?.(false)).toBe(true);
+		expect(h.plugin.isNoteEnabled(file.path)).toBe(true);
 	});
 
 	it("preserves explicit false values when migrating from legacy pencil-layer/data.json on iOS", async () => {

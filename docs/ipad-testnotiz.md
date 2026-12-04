@@ -28,4 +28,6 @@ Halte beim Test Obsidian- und iPadOS-Version, Seiteneinstellungen und die betrof
 
 ## Textfelder auf Paper
 
-Schalte die Handschrift mit dem Stiftschalter aus. Tippe auf T und dann neben die Rechnung. Gib „12,5 mA“ ein. Tippe das Feld erneut an, ändere den Wert und verschiebe es am Griff unter dem Text. Setze auf dem zweiten Blatt ein weiteres Feld. Schalte den Stift wieder ein, zeichne neben dem Feld und scrolle direkt danach mit einem Finger. Öffne die Notiz erneut und vergleiche die Positionen im Editor, im Lesemodus und in der exportierten PDF.
+Tippe mit einem Finger neben die Rechnung und gib „12,5 mA“ ein. Tippe das Feld erneut an, ändere den Wert und verschiebe es am Griff unter dem Text. Zeichne mit dem Pencil neben dem Feld und scrolle direkt danach mit einem Finger. Setze auf dem zweiten Blatt ein weiteres Feld. Öffne die Notiz erneut und vergleiche die Positionen im Editor, im Lesemodus und in der exportierten PDF.
+
+Öffne das ⋯-Menü der Notiz und wähle **Disable Ink Pages for this note**. Tippe in die Notiz und bearbeite sie im Obsidian-Editor. Öffne eine andere Notiz und prüfe, ob Ink Pages dort weiter aktiv ist. Kehre zur Testnotiz zurück und wähle **Enable Ink Pages for this note**. Zeichnungen und Textfelder sollen wieder erscheinen.

@@ -22,6 +22,8 @@ export interface TapToTypeHost {
 	isDeskSelectActive(): boolean;
 	isUiTarget(target: EventTarget | null): boolean;
 	isInteractiveEditorTarget(target: EventTarget | null): boolean;
+	usesTextBoxes(): boolean;
+	openTextBox(clientX: number, clientY: number): boolean;
 	refreshGeometry(): { width: number } | null;
 	getSvgRect(): DOMRect;
 	clientToOverlay(clientX: number, clientY: number, rect: DOMRect): XY;
@@ -108,6 +110,7 @@ export class TapToTypeController {
 	}
 
 	trackPointerDown(e: PointerEvent): void {
+		this.lastCompletedTap = null;
 		const canTapType =
 			(e.pointerType === "touch" || (e.pointerType === "mouse" && e.button === 0)) &&
 			!this.host.isInteractiveEditorTarget(e.target);
@@ -116,6 +119,7 @@ export class TapToTypeController {
 
 	clearNavTap(): void {
 		this.navTap = null;
+		this.lastCompletedTap = null;
 	}
 
 	trackPointerMove(e: PointerEvent): void {
@@ -135,7 +139,7 @@ export class TapToTypeController {
 			Math.hypot(e.clientX - nt.x, e.clientY - nt.y) < 10 &&
 			e.isPrimary
 		) {
-			if (e.pointerType === "touch" && !this.view.contentDOM.contains(e.target as Node)) {
+			if (!this.host.usesTextBoxes() && e.pointerType === "touch" && !this.view.contentDOM.contains(e.target as Node)) {
 				this.lastCompletedTap = null;
 				this.applyTapToType(e.clientX, e.clientY, e.target);
 			} else {
@@ -144,10 +148,22 @@ export class TapToTypeController {
 		}
 	}
 
+	/** Capture compatibility mouse events before CodeMirror moves its caret or opens the keyboard. */
+	handleTextBoxMouse(e: MouseEvent): boolean {
+		if (e.defaultPrevented || !this.host.usesTextBoxes() || this.host.hasActiveInput() || this.host.hasSelection()) return false;
+		if (e.button !== 0 || this.host.isInteractiveEditorTarget(e.target) || this.host.isUiTarget(e.target)) return false;
+		const tap = this.lastCompletedTap;
+		const recent = tap && performance.now() - tap.at < 400 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 10;
+		if (e.type === "mousedown" && (this.navTap || recent)) return true;
+		if (e.type !== "click" || !recent) return false;
+		this.lastCompletedTap = null;
+		return this.host.openTextBox(tap.x, tap.y);
+	}
+
 	readonly onEditorClick = (e: MouseEvent): void => {
 		const tap = this.lastCompletedTap;
 		this.lastCompletedTap = null;
-		if (!tap || performance.now() - tap.at > 400) return;
+		if (!tap || performance.now() - tap.at > 400 || this.host.usesTextBoxes()) return;
 		if (e.defaultPrevented || this.host.hasActiveInput() || this.host.hasSelection()) return;
 		const s = this.host.getSettings();
 		if (s.mouseDraws || this.host.isDeskSelectActive()) return;

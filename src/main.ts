@@ -66,6 +66,7 @@ const LEGACY_KEYS = ["toolbarVisible", "mouseDraws", "penSize", "highlighterSize
 /** Per-device settings key (Obsidian scopes local storage per vault). */
 const LOCAL_KEY = "ink-pages:device";
 const PREVIOUS_LOCAL_KEY = "pencil-layer:device";
+const NOTE_ENABLED_PROPERTY = "ink-pages";
 
 export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHost {
 	store!: InkStore;
@@ -86,6 +87,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 	private readonly toolbars = new Map<MarkdownView, InkToolbar>();
 	/** [Stage H] The file each Markdown view showed last (a rename keeps the TFile: not a switch). */
 	private readonly shownFiles = new WeakMap<MarkdownView, TFile>();
+	private readonly disabledNotes = new WeakSet<TFile>();
 	/** newPath → number of in-flight store renames targeting it. */
 	private readonly renaming = new Map<string, number>();
 
@@ -125,6 +127,22 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		this.registerEvent(this.app.workspace.on("layout-change", sync));
 		this.registerEvent(this.app.workspace.on("active-leaf-change", sync));
 		this.registerEvent(this.app.workspace.on("file-open", sync));
+		this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
+			if (!(file instanceof TFile) || file.extension !== "md") return;
+			const enabled = this.isNoteEnabled(file.path);
+			menu.addItem((item) => item
+				.setTitle(enabled ? "Disable Ink Pages for this note" : "Enable Ink Pages for this note")
+				.setIcon("pencil-line")
+				.onClick(() => void this.toggleNoteInk(file)));
+		}));
+		this.registerEvent(this.app.metadataCache.on("changed", (file, _data, cache) => {
+			const disabled = cache.frontmatter?.[NOTE_ENABLED_PROPERTY] === false;
+			if (disabled === this.disabledNotes.has(file)) return;
+			if (disabled) this.disabledNotes.add(file);
+			else this.disabledNotes.delete(file);
+			this.syncToolbars();
+			this.refreshAll();
+		}));
 		this.app.workspace.onLayoutReady(sync);
 
 		this.addRibbonIcon("pencil-line", "Toggle ink toolbar", () => this.toggleToolbar());
@@ -150,6 +168,8 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 			const detail = (ev as CustomEvent<Partial<PencilGestureDetail> & { type?: string }>).detail;
 			const kind = detail?.kind ?? (detail?.type === "double-tap" ? "doubleTap" : detail?.type === "squeeze" ? "squeeze" : undefined);
 			if (kind !== "doubleTap" && kind !== "squeeze") return;
+			const file = this.activeMarkdownView()?.file;
+			if (!file || !this.isNoteEnabled(file.path)) return;
 			this.applyPencilResolution(
 				resolvePencilGesture(
 					{ kind, preferredAction: detail?.preferredAction, platform: detail?.platform ?? "ios" },
@@ -311,6 +331,21 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 	// -------------------------------------------------------------------------------------------
 	// InkHost
 	// -------------------------------------------------------------------------------------------
+
+	isNoteEnabled(path: string): boolean {
+		return this.app.metadataCache.getCache(path)?.frontmatter?.[NOTE_ENABLED_PROPERTY] !== false;
+	}
+
+	private async toggleNoteInk(file: TFile): Promise<void> {
+		try {
+			await this.app.fileManager.processFrontMatter(file, (properties: Record<string, unknown>) => {
+				properties[NOTE_ENABLED_PROPERTY] = properties[NOTE_ENABLED_PROPERTY] === false;
+			});
+		} catch (err) {
+			console.error("[ink-pages] could not change note properties", err);
+			new Notice("Ink Pages could not change this note's settings.");
+		}
+	}
 
 	isRenaming(newPath: string): boolean {
 		return (this.renaming.get(newPath) ?? 0) > 0;
@@ -484,10 +519,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 	/** The ink view of the active Markdown leaf (keyboard routing). */
 	activeInkView(): InkView | null {
 		const md = this.app.workspace.getActiveViewOfType(MarkdownView);
-		const cm = md ? (md.editor as { cm?: unknown }).cm : null;
-		if (!cm) return null;
-		for (const v of this.inkViews) if (v.view === cm) return v;
-		return null;
+		return md ? this.inkViewOf(md) : null;
 	}
 
 	// -------------------------------------------------------------------------------------------
@@ -499,14 +531,18 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
 			const view = leaf.view;
 			if (!(view instanceof MarkdownView)) continue;
-			live.add(view);
 			// [Stage H] Another note opened in a leaf: Select switches off (back to the text cursor).
 			const file = view.file;
 			const shown = this.shownFiles.get(view);
 			if (file) {
 				if (shown && shown !== file && this.deskSelecting) this.setDeskSelect(false);
 				this.shownFiles.set(view, file);
+				if (!this.isNoteEnabled(file.path)) {
+					this.disabledNotes.add(file);
+					continue;
+				}
 			}
+			live.add(view);
 			const existing = this.toolbars.get(view);
 			if (existing && existing.el.isConnected) {
 				existing.refreshHistory(); // the leaf may now show another file
@@ -558,6 +594,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 	}
 
 	private inkViewOf(view: MarkdownView): InkView | null {
+		if (!view.file || !this.isNoteEnabled(view.file.path)) return null;
 		const cm = (view.editor as { cm?: unknown }).cm;
 		for (const v of this.inkViews) if (v.view === cm) return v;
 		return null;
@@ -569,6 +606,16 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 	}
 
 	private addCommands(): void {
+		this.addCommand({
+			id: "toggle-note-ink",
+			name: "Enable or disable for this note",
+			checkCallback: (checking) => {
+				const file = this.activeMarkdownView()?.file;
+				if (!file) return false;
+				if (!checking) void this.toggleNoteInk(file);
+				return true;
+			},
+		});
 		this.addCommand({ id: "toggle-toolbar", name: "Toggle ink toolbar", callback: () => this.toggleToolbar() });
 		this.addCommand({
 			id: "toggle-ink-visibility",
@@ -581,7 +628,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 				name,
 				checkCallback: (checking) => {
 					const v = this.activeMarkdownView();
-					if (!v) return false;
+					if (!v?.file || !this.isNoteEnabled(v.file.path)) return false;
 					if (!checking) run(v);
 					return true;
 				},
@@ -934,7 +981,7 @@ export class InkPagesSettingTab extends PluginSettingTab {
 			},
 			{
 				name: "Tap empty space to type (this device)",
-				desc: "Tapping open space inserts temporary padding so you can start typing there; unused padding is removed automatically.",
+				desc: "In Markdown editing mode, tapping open space inserts temporary padding. On iPad, taps on an Ink Pages note open a text box.",
 				control: { type: "toggle", key: "tapToType" },
 			},
 			{

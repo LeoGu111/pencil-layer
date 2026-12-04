@@ -20,7 +20,7 @@
 import { EditorView, PluginValue, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import type { Extension, Text } from "@codemirror/state";
 import { Platform, editorInfoField } from "obsidian";
-import { PaperTextLayer, boxHeight } from "./paperText";
+import { BOX_WIDTH, PaperTextLayer, boxHeight } from "./paperText";
 import { InkFile, PaperTextBox, PenStyle, Point, Stroke, Tool, hashLine, isEmptyInk, newId, penStyleOf, resolveAnchor } from "./model";
 import { BBox, bbox, dashArray, hitTestStrokeSegment, isCenterline, isDashed, strokeToPath } from "./geometry";
 import type { AssistantLaunchOptions } from "./aiAssistant";
@@ -127,6 +127,7 @@ export type InkSettings = PencilSettings;
 export interface InkHost {
 	readonly store: InkStore;
 	getSettings(): InkSettings;
+	isNoteEnabled?(path: string): boolean;
 	/** True while a vault rename to `newPath` is being processed by the store. */
 	isRenaming(newPath: string): boolean;
 	/** The user started drawing while ink is hidden: make it visible again. */
@@ -590,6 +591,7 @@ export class InkView implements PluginValue {
 	private dragT: SelectionTransform | null = null;
 	/** Finger down outside the selection: a quick tap deselects (a scroll does not). */
 	private fingerTap: { id: number; x: number; y: number; t: number } | null = null;
+	private noteEnabled = true;
 	/** [Stage C] Highlighter strokes snapped to typed text (textHighlightView.ts). */
 	private readonly textHl: TextHighlights;
 	/** [Stage H] Ink anchored to a character of typed text (charAnchorView.ts). */
@@ -605,7 +607,6 @@ export class InkView implements PluginValue {
 	) {
 		const doc = docOf(view);
 		this.svg = svgEl(doc, "svg", "ink-pages-overlay");
-		this.svg.setAttribute("aria-hidden", "true");
 		ensureGraphiteFilter(this.svg, doc);
 		this.gHl = svgEl(doc, "g", "pl-hl");
 		this.gHlLive = svgEl(doc, "g", "pl-hl pl-live");
@@ -718,6 +719,8 @@ export class InkView implements PluginValue {
 			isDeskSelectActive: () => this.host.deskSelect() !== null,
 			isUiTarget: (t) => this.isUiTarget(t),
 			isInteractiveEditorTarget: (t) => this.isInteractiveEditorTarget(t),
+			usesTextBoxes: () => this.usesTextBoxes(),
+			openTextBox: (x, y) => this.openTextBox(x, y),
 			refreshGeometry: () => {
 				this.applyGeometry(this.readGeometry(this.view));
 				return this.geo;
@@ -732,10 +735,10 @@ export class InkView implements PluginValue {
 			(x, y) => this.clientToOverlay(x, y, this.svg.getBoundingClientRect()),
 			(x, y) => {
 				const { anchor, top } = this.anchorFor([[x, y]]);
-				return { anchor, x, y: y - top };
+				const right = this.geo ? Math.max(0, this.geo.width - BOX_WIDTH) : x;
+				return { anchor, x: Math.max(0, Math.min(x, right)), y: y - top };
 			},
-			box => { if (this.path) this.store.setTextBox(this.path, box); },
-			() => (this.path && this.store.get(this.path)?.textBoxes) || []);
+			box => { if (this.path) this.store.setTextBox(this.path, box); });
 		this.svg.append(this.pageGuides.group, this.gHl, this.gHlLive, this.geometryGuides.group, this.gPen, this.gPenLive, this.gUi, this.boxLayer.group);
 		this.zoomCtrl = new ZoomController(view, this.svg, {
 			getOverlayGeo: () => this.geo,
@@ -772,7 +775,6 @@ export class InkView implements PluginValue {
 
 		host.registerInkView(this);
 		this.attach(this.currentFilePath());
-		this.refresh();
 	}
 
 	// -------------------------------------------------------------------------------------------
@@ -860,25 +862,45 @@ export class InkView implements PluginValue {
 	/** Settings changed (visibility, mouse draws, tool…). */
 	refresh(): void {
 		const s = this.host.getSettings();
-		if (s.paperInput !== "ink") {
+		const enabled = !this.path || this.host.isNoteEnabled?.(this.path) !== false;
+		if (!enabled && this.noteEnabled) {
+			this.flushPendingTap();
+			this.boxLayer.close();
+			this.tapToType.clearNavTap();
+			this.clearPageSwipe();
+			this.multiTouch = null;
+			this.fingerTap = null;
+			this.pageGuides.destroy();
+			this.pageGuides.resetForNote();
+			this.zoomCtrl.resetForNote();
+			this.hud.hide();
+		}
+		this.noteEnabled = enabled;
+		const draws = enabled && s.paperInput === "ink";
+		if (!draws) {
 			if (this.active) this.cancelActive();
 			this.hideHoverReticle();
 			this.setPenNear(false);
 		}
-		this.view.scrollDOM.classList.toggle("pl-mouse-draws", s.mouseDraws && s.paperInput === "ink");
-		this.view.scrollDOM.classList.toggle("pl-vertical-space", s.verticalSpace && s.paperInput === "ink" && s.inkVisible);
+		this.view.scrollDOM.classList.toggle("pl-mouse-draws", s.mouseDraws && draws);
+		this.view.scrollDOM.classList.toggle("pl-vertical-space", s.verticalSpace && draws && s.inkVisible);
 		if (!s.verticalSpace && this.active?.kind === "vertical-space") this.cancelActive();
-		this.svg.classList.toggle("pl-hidden", !s.inkVisible);
+		this.svg.classList.toggle("pl-hidden", !enabled || !s.inkVisible);
 		if (!s.inkVisible || s.verticalSpace) this.hideHoverReticle();
 		// [Stage F] Select tool active: no text cursor / selection under the mouse (CSS).
-		const desk = this.host.deskSelect() !== null && s.inkVisible;
+		const desk = draws && this.host.deskSelect() !== null && s.inkVisible;
 		this.view.scrollDOM.classList.toggle("pl-desk-select", desk);
 		if (!desk) this.setHoverCursor("");
 		// Switching tools (or hiding ink) deselects.
-		const selecting = this.host.selectionToolActive();
+		const selecting = draws && this.host.selectionToolActive();
 		if (this.selection && (!selecting || !s.inkVisible)) this.clearSelection();
 		if (this.selMenu.isOpen && (!selecting || !s.inkVisible)) this.selMenu.close();
-		this.formulaBar.refreshForSettings(s);
+		if (draws) this.formulaBar.refreshForSettings(s);
+		else {
+			this.formulaBar.clearBuffer();
+			this.formulaBar.clearBar();
+		}
+		if (!this.usesTextBoxes()) this.boxLayer.close();
 		this.scheduleRender();
 	}
 
@@ -920,6 +942,7 @@ export class InkView implements PluginValue {
 		this.clearPageSwipe();
 		this.pageGuides.resetForNote();
 		this.zoomCtrl.resetForNote();
+		this.refresh();
 		const token = ++this.attachToken;
 		if (!path || path === this.deadPath) {
 			this.path = null;
@@ -941,7 +964,7 @@ export class InkView implements PluginValue {
 	/** `anchorDoc`: the document the current positions refer to (defaults to the current one). */
 	private detach(anchorDoc?: Text): void {
 		this.attachToken++;
-		this.boxLayer.close();
+		this.boxLayer.render([], [], false);
 		this.tapToType.onDetach();
 		if (this.active) this.cancelActive();
 		// The document may already be another file's: a pending tap dot can't be anchored safely.
@@ -1117,7 +1140,7 @@ export class InkView implements PluginValue {
 	}
 
 	private scheduleRender(): void {
-		if (this.destroyed) return;
+		if (this.destroyed || !this.noteEnabled) return;
 		this.view.requestMeasure({
 			key: this,
 			read: (view) => {
@@ -1147,6 +1170,7 @@ export class InkView implements PluginValue {
 				return { geo, lineTops };
 			},
 			write: ({ geo, lineTops }: { geo: Geometry; lineTops: Map<number, number> }) => {
+				if (this.destroyed || !this.noteEnabled) return;
 				// Obsidian may insert the sizer after the view plugin is constructed.
 				if (!this.zoomCtrl.sizer && this.zoomCtrl.zoomTargetEl()) {
 					this.zoomCtrl.mountOverlay();
@@ -1169,7 +1193,7 @@ export class InkView implements PluginValue {
 
 	/** Add one more blank page height at the bottom of the editor canvas so you can keep scrolling. */
 	addBlankPage(): void {
-		if (!this.path || !this.store.isLoaded(this.path)) return;
+		if (!this.noteEnabled || !this.path || !this.store.isLoaded(this.path)) return;
 		this.store.setPageCount(this.path, Math.max(this.pageGuides.pageCount, this.store.get(this.path)?.pageCount ?? 1) + 1);
 		this.scheduleRender();
 	}
@@ -1184,7 +1208,7 @@ export class InkView implements PluginValue {
 			(st) => this.place(st)[1],
 			(st) => shapeOf(st).box,
 			guideStartY,
-			(ink?.textBoxes ?? []).reduce((bottom, box) => Math.max(bottom, this.boxTop(box) + boxHeight(box.value)), 0),
+			(ink?.textBoxes ?? []).reduce((bottom, box) => Math.max(bottom, this.boxTop(box) + boxHeight(this.svg.ownerDocument, box)), 0),
 		);
 	}
 
@@ -1309,7 +1333,7 @@ export class InkView implements PluginValue {
 
 		const ink = this.path ? this.store.get(this.path) : undefined;
 		const boxes = ink?.textBoxes ?? [];
-		this.boxLayer.render(boxes, boxes.map(box => this.boxTop(box)), !!ink && settings.inkVisible && settings.paperInput === "text");
+		this.boxLayer.render(boxes, boxes.map(box => this.boxTop(box)), this.usesTextBoxes());
 		if (!ink || !settings.inkVisible) {
 			if (this.rendered.size) {
 				this.rendered.clear();
@@ -1415,6 +1439,21 @@ export class InkView implements PluginValue {
 		return e.clientX - r.left < sd.clientWidth && e.clientY - r.top < sd.clientHeight;
 	}
 
+	private usesTextBoxes(): boolean {
+		if (!this.noteEnabled || !this.path || !this.store.isLoaded(this.path)) return false;
+		const s = this.host.getSettings();
+		return s.inkVisible && (Platform.isIosApp || s.paperInput === "text");
+	}
+
+	private openTextBox(clientX: number, clientY: number): boolean {
+		this.tapToType.cleanupUnusedPadding();
+		this.applyGeometry(this.readGeometry(this.view));
+		const [x, y] = this.clientToOverlay(clientX, clientY, this.svg.getBoundingClientRect());
+		if (!this.geo || x < 0 || x > this.geo.width || y < 0 || y > this.geo.height) return false;
+		this.boxLayer.openAt(x, y);
+		return true;
+	}
+
 	/** Events on the context menu, math bar, zoom badge, HUD pill, or ruler/guide controls are left to their own handlers. */
 	private isUiTarget(target: EventTarget | null, pointerType?: string): boolean {
 		if (isDomNode(target, docOf(this.view)) && this.boxLayer?.group.contains(target)) return true;
@@ -1460,6 +1499,7 @@ export class InkView implements PluginValue {
 	}
 
 	private readonly onWheel = (e: WheelEvent): void => {
+		if (!this.noteEnabled) return;
 		this.zoomCtrl.handleWheel(e, (t) => this.isUiTarget(t));
 	};
 
@@ -1504,6 +1544,8 @@ export class InkView implements PluginValue {
 	}
 
 	private readonly onTouch = (e: TouchEvent): void => {
+		if (!this.noteEnabled) return;
+		if (e.touches.length > 1 || e.type === "touchcancel") this.tapToType.clearNavTap();
 		let stylus = false;
 		const direct: { x: number; y: number }[] = [];
 		for (let i = 0; i < e.changedTouches.length; i++) {
@@ -1661,8 +1703,8 @@ export class InkView implements PluginValue {
 	}
 
 	private readonly onCompatMouse = (e: Event): void => {
-		if (this.isUiTarget(e.target)) return;
-		if (this.active || performance.now() < this.suppressUntil) {
+		if (!this.noteEnabled || this.isUiTarget(e.target)) return;
+		if (this.active || performance.now() < this.suppressUntil || this.tapToType.handleTextBoxMouse(e as MouseEvent)) {
 			e.preventDefault();
 			e.stopPropagation();
 		}
@@ -1781,11 +1823,15 @@ export class InkView implements PluginValue {
 	}
 
 	private readonly onPointerDown = (e: PointerEvent): void => {
-		if (this.host.getSettings().paperInput !== "ink" || this.isUiTarget(e.target, e.pointerType)) return;
+		if (!this.noteEnabled || this.isUiTarget(e.target, e.pointerType)) return;
 		if (e.pointerType === "touch") {
 			this.setPenNear(false);
 			// Legitimate finger taps right after Pencil lift should immediately work for links & tap-to-type.
 			if (!this.active) this.suppressUntil = 0;
+		}
+		if (this.host.getSettings().paperInput !== "ink") {
+			if (this.usesTextBoxes()) this.tapToType.trackPointerDown(e);
+			return;
 		}
 		if (this.isVerticalSpacePointer(e)) {
 			this.onVerticalSpaceDown(e);
@@ -1809,6 +1855,7 @@ export class InkView implements PluginValue {
 			else return;
 		}
 		if (!this.path || !this.store.isLoaded(this.path)) return;
+		this.boxLayer.close();
 		if (e.pointerType === "pen") this.lastActivePenAt = performance.now();
 		this.hideHoverReticle();
 		// Clean up any unused tap-to-type padding before starting a stroke.
@@ -1985,7 +2032,7 @@ export class InkView implements PluginValue {
 	private isInteractiveEditorTarget(target: EventTarget | null): boolean {
 		if (!isDomElement(target, docOf(this.view))) return false;
 		return !!target.closest(
-			"a, button, input, textarea, select, label, .clickable-icon, .internal-link, .external-link, .task-list-item-checkbox, .cm-foldGutter, .callout-fold, .pl-menu, .ink-pages-toolbar",
+			"a, button, input, textarea, select, label, .clickable-icon, .internal-link, .external-link, .task-list-item-checkbox, .cm-foldGutter, .callout-fold, .inline-title, .metadata-container, .pl-menu, .ink-pages-toolbar",
 		);
 	}
 
@@ -1998,8 +2045,9 @@ export class InkView implements PluginValue {
 	}
 
 	private readonly onPointerMove = (e: PointerEvent): void => {
-		if (this.host.getSettings().paperInput !== "ink") return;
+		if (!this.noteEnabled) return;
 		this.tapToType.trackPointerMove(e);
+		if (this.host.getSettings().paperInput !== "ink") return;
 		const a = this.active;
 		if (!a && e.pointerType === "mouse") this.onDeskHover(e); // [Stage F] cursor feedback
 		if (!a && e.pointerType === "pen") {
@@ -2119,6 +2167,7 @@ export class InkView implements PluginValue {
 	};
 
 	private readonly onPointerEnd = (e: PointerEvent): void => {
+		if (!this.noteEnabled) return;
 		const completed = e.type === "pointerup";
 		this.tapToType.trackPointerEnd(e, completed);
 		const ft = this.fingerTap;

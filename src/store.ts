@@ -50,7 +50,8 @@
  *
  * ### Live sync (external changes)
  * When a sidecar changes on disk from outside (Obsidian Sync delivering another device's ink),
- * main.ts calls `reloadFromDisk(notePath)` for notes that are loaded. Echoes of our own writes are
+ * main.ts calls `reloadFromDisk(notePath)` for notes that are loaded. Saves also check the disk
+ * before writing because the change event may arrive after a local save is queued. Echoes are
  * skipped (disk content equal to `lastSaved`). Otherwise the remote strokes are merged with local
  * ones by id (`mergeStrokes`: base = what we last saved/loaded); the InkFile object is kept and its
  * `strokes` array replaced, undo/redo entries whose strokes no longer apply are dropped, and
@@ -62,7 +63,8 @@
  * A sidecar that can't be parsed (or had strokes dropped) loads as empty/partial ink and is left
  * untouched until the ink changes; before the first overwrite/removal the original text is copied
  * to `<sidecar>.bak`. If reading fails outright (I/O error), the entry is read-only: saves are
- * skipped (reported via onError) so the unreadable file is never clobbered.
+ * skipped (reported via onError) so the unreadable file is never clobbered. Pending changes are
+ * kept until the sidecar can be read and merged.
  */
 import { InkFile, InkSpace, PaperTextBox, mergeById, ParseReport, Stroke, isEmptyInk, mergeSpaces, mergeStrokes, parseInkFile, serializeInkFile } from "./model";
 
@@ -71,6 +73,7 @@ export interface InkAdapter {
 	exists(path: string): Promise<boolean>;
 	read(path: string): Promise<string>;
 	write(path: string, data: string): Promise<void>;
+	rename(path: string, newPath: string): Promise<void>;
 	remove(path: string): Promise<void>;
 	/** Should create intermediate folders (Obsidian's adapter does). */
 	mkdir(path: string): Promise<void>;
@@ -175,10 +178,10 @@ interface Entry {
 	dirty: boolean;
 	/** Serialized content currently on disk; null when no sidecar exists. */
 	lastSaved: string | null;
-	/** Content currently being written by us (its modify event can arrive before the write resolves). */
-	writing?: string;
 	/** Tail of the per-file save chain (saves run strictly in order). */
 	saving: Promise<void>;
+	/** Number of external merges applied since the initial load. */
+	mergeVersion: number;
 	/** Original text of a damaged sidecar, backed up before the first write. */
 	backup: string | null;
 	/** Reading the sidecar failed: never write, to avoid clobbering it. */
@@ -211,9 +214,14 @@ function parentDir(path: string): string {
 	return i <= 0 ? "" : path.slice(0, i);
 }
 
+function sidecarData(ink: InkFile): string | null {
+	return isEmptyInk(ink) ? null : serializeInkFile(ink);
+}
+
 export class InkStore {
 	private readonly entries = new Map<string, Entry>();
 	private readonly loading = new Map<string, Promise<InkFile>>();
+	private readonly renamingTo = new Map<string, Promise<void>>();
 	private readonly subs = new Map<string, Subscription[]>();
 	private readonly observers = new Set<InkListener>();
 	private readonly debounceMs: number;
@@ -266,6 +274,8 @@ export class InkStore {
 
 	/** Load (once) and return the shared InkFile for a note. Concurrent calls share one read. */
 	load(path: string): Promise<InkFile> {
+		const rename = this.renamingTo.get(path);
+		if (rename) return rename.then(() => this.load(path));
 		const existing = this.entries.get(path);
 		if (existing) return Promise.resolve(existing.ink);
 		const pending = this.loading.get(path);
@@ -275,8 +285,7 @@ export class InkStore {
 			let text: string | null = null;
 			let readOnly = false;
 			try {
-				const side = this.sidecarPath(path);
-				if (await this.adapter.exists(side)) text = await this.adapter.read(side);
+				text = await this.readSidecar(this.sidecarPath(path));
 			} catch (err) {
 				readOnly = true;
 				this.onError(err, `failed to read ink for ${path}; saving disabled for this note`);
@@ -293,6 +302,7 @@ export class InkStore {
 				dirty: false,
 				lastSaved: text,
 				saving: Promise.resolve(),
+				mergeVersion: 0,
 				backup: report.malformed || report.dropped > 0 ? text : null,
 				readOnly,
 				renaming: false,
@@ -671,8 +681,9 @@ export class InkStore {
 			e.dirty = false;
 			// Snapshot anchors synchronously so the write reflects the document as of now.
 			this.beforeSave(path, e);
-			const data = isEmptyInk(e.ink) ? null : serializeInkFile(e.ink);
-			e.saving = e.saving.then(() => this.write(path, e, data));
+			const data = sidecarData(e.ink);
+			const mergeVersion = e.mergeVersion;
+			e.saving = e.saving.then(() => this.write(path, e, data, mergeVersion));
 		}
 		return e.saving;
 	}
@@ -691,70 +702,84 @@ export class InkStore {
 		let changed = false;
 		const run = async () => {
 			if (this.entries.get(path) !== e || e.renaming) return;
-			const side = this.sidecarPath(path);
-			let text: string | null = null;
-			try {
-				if (await this.adapter.exists(side)) text = await this.adapter.read(side);
-			} catch (err) {
-				this.onError(err, `failed to re-read ink for ${path}`);
-				return;
-			}
+			const text = await this.readSidecar(this.sidecarPath(path));
 			if (this.entries.get(path) !== e || e.renaming) return;
-			if ((text === e.lastSaved || (text !== null && text === e.writing)) && !e.readOnly) return; // our own write echoing back, or no change
-			const report: ParseReport = { malformed: false, dropped: 0 };
-			const remote = parseInkFile(text, report);
-			if (report.malformed) {
-				// Possibly a partially synced file; keep what we have and wait for the next event.
-				this.onError(new Error("malformed sidecar"), `ignoring unreadable external change to ${side}`);
-				return;
-			}
-			const baseInk = e.readOnly ? null : parseInkFile(e.lastSaved);
-			const localBoxes = e.ink.textBoxes ?? [];
-			const baseBoxes = baseInk?.textBoxes ?? [];
-			const sameBox = (a: PaperTextBox, b: PaperTextBox) => a.value === b.value && a.x === b.x && a.y === b.y &&
-				a.anchor.line === b.anchor.line && a.anchor.hash === b.anchor.hash;
-			const baseById = new Map(baseBoxes.map(box => [box.id, box]));
-			const boxes = mergeById(baseBoxes, localBoxes, remote.textBoxes ?? [], (local, other) => {
-				const base = baseById.get(local.id);
-				return sameBox(local, other) || (!!base && sameBox(base, other));
-			});
-			e.ink.textBoxes = boxes;
-			const localPages = e.ink.pageCount ?? 1;
-			const remotePages = remote.pageCount ?? 1;
-			const pages = localPages === (baseInk?.pageCount ?? 1) ? remotePages : Math.max(localPages, remotePages);
-			if (pages > 1) e.ink.pageCount = pages;
-			else delete e.ink.pageCount;
-			const base = baseInk?.strokes ?? [];
-			const before = e.ink.strokes.slice();
-			const merged = mergeStrokes(base, before, remote.strokes);
-			// Stage K: spaces merge by id the same way (heights field-wise).
-			const spacesBefore = (e.ink.spaces ?? []).slice();
-			const heightsBefore = spacesBefore.map((sp) => sp.height);
-			const spaces = mergeSpaces(baseInk?.spaces ?? [], spacesBefore, remote.spaces ?? []);
-			const layoutChanged = !sameOrder(spacesBefore, spaces) || spacesBefore.some((sp, i) => sp.height !== heightsBefore[i]);
-			e.ink.spaces = spaces;
-			e.lastSaved = text;
-			e.readOnly = false;
-			e.backup = report.dropped > 0 ? text : null;
-			if (remote.contentWidth > 0) e.ink.contentWidth = remote.contentWidth;
-			const kept = new Set(merged);
-			const removed = before.filter((st) => !kept.has(st));
-			const old = new Set(before);
-			const added = merged.filter((st) => !old.has(st));
-			e.ink.strokes.splice(0, e.ink.strokes.length, ...merged);
-			this.pruneHistory(e);
+			const mergeVersion = e.mergeVersion;
+			changed = this.mergeDiskInk(path, e, text);
 			// Unsaved local edits survive the merge and get written back on the normal debounce.
-			if (e.dirty) this.schedule(path, e);
-			changed = added.length > 0 || removed.length > 0 || !sameOrder(before, merged) || layoutChanged || !sameOrder(localBoxes, boxes) || pages !== localPages;
-			if (changed) this.emit(path, { type: "sync", added, removed });
+			if (mergeVersion !== e.mergeVersion && e.dirty) this.schedule(path, e);
 		};
-		e.saving = e.saving.then(run, run).catch((err) => this.onError(err, `reload failed for ${path}`));
+		e.saving = e.saving.then(run, run).catch((err) => this.onError(err, `failed to reload ink for ${path}`));
 		return e.saving.then(() => changed);
+	}
+
+	private mergeDiskInk(path: string, e: Entry, text: string | null): boolean {
+		if (text === e.lastSaved && !e.readOnly) return false;
+		const report: ParseReport = { malformed: false, dropped: 0 };
+		const remote = parseInkFile(text, report);
+		if (report.malformed) {
+			// Possibly a partially synced file; keep what we have and wait for the next event.
+			throw new Error("malformed external sidecar");
+		}
+		const baseInk = e.readOnly ? null : parseInkFile(e.lastSaved);
+		const localBoxes = e.ink.textBoxes ?? [];
+		const baseBoxes = baseInk?.textBoxes ?? [];
+		const sameBox = (a: PaperTextBox, b: PaperTextBox) => a.value === b.value && a.x === b.x && a.y === b.y &&
+			a.anchor.line === b.anchor.line && a.anchor.hash === b.anchor.hash;
+		const baseById = new Map(baseBoxes.map(box => [box.id, box]));
+		const boxes = mergeById(baseBoxes, localBoxes, remote.textBoxes ?? [], (local, other) => {
+			const base = baseById.get(local.id);
+			return sameBox(local, other) || (!!base && sameBox(base, other));
+		});
+		e.ink.textBoxes = boxes;
+		const localPages = e.ink.pageCount ?? 1;
+		const remotePages = remote.pageCount ?? 1;
+		const pages = localPages === (baseInk?.pageCount ?? 1) ? remotePages : Math.max(localPages, remotePages);
+		if (pages > 1) e.ink.pageCount = pages;
+		else delete e.ink.pageCount;
+		const base = baseInk?.strokes ?? [];
+		const before = e.ink.strokes.slice();
+		const merged = mergeStrokes(base, before, remote.strokes);
+		// Stage K: spaces merge by id the same way (heights field-wise).
+		const spacesBefore = (e.ink.spaces ?? []).slice();
+		const heightsBefore = spacesBefore.map((sp) => sp.height);
+		const spaces = mergeSpaces(baseInk?.spaces ?? [], spacesBefore, remote.spaces ?? []);
+		const layoutChanged = !sameOrder(spacesBefore, spaces) || spacesBefore.some((sp, i) => sp.height !== heightsBefore[i]);
+		e.ink.spaces = spaces;
+		e.lastSaved = text;
+		e.readOnly = false;
+		e.backup = report.dropped > 0 ? text : null;
+		if (remote.contentWidth > 0) e.ink.contentWidth = remote.contentWidth;
+		const kept = new Set(merged);
+		const removed = before.filter((st) => !kept.has(st));
+		const old = new Set(before);
+		const added = merged.filter((st) => !old.has(st));
+		e.ink.strokes.splice(0, e.ink.strokes.length, ...merged);
+		e.mergeVersion++;
+		this.pruneHistory(e);
+		const changed = added.length > 0 || removed.length > 0 || !sameOrder(before, merged) || layoutChanged || !sameOrder(localBoxes, boxes) || pages !== localPages;
+		if (changed) this.emit(path, { type: "sync", added, removed });
+		return changed;
 	}
 
 	/** Note renamed: move sidecar, in-memory entry, undo history and listeners. */
 	async rename(oldPath: string, newPath: string): Promise<void> {
 		if (oldPath === newPath) return;
+		const previous = this.renamingTo.get(oldPath);
+		const move = previous
+			? previous.then(() => this.renameLoaded(oldPath, newPath))
+			: this.renameLoaded(oldPath, newPath);
+		this.renamingTo.set(newPath, move);
+		try {
+			await move;
+		} finally {
+			if (this.renamingTo.get(newPath) === move) this.renamingTo.delete(newPath);
+		}
+	}
+
+	private async renameLoaded(oldPath: string, newPath: string): Promise<void> {
+		const loading = this.loading.get(oldPath);
+		if (loading) await loading;
 		const e = this.entries.get(oldPath);
 		if (e) e.renaming = true;
 		try {
@@ -783,26 +808,24 @@ export class InkStore {
 
 		const from = this.sidecarPath(oldPath);
 		const to = this.sidecarPath(newPath);
-		let moved: string | null = null;
 		try {
 			if (await this.adapter.exists(from)) {
-				moved = await this.adapter.read(from);
 				await this.ensureParent(to);
-				await this.adapter.write(to, moved);
-				await this.adapter.remove(from);
+				await this.adapter.rename(from, to);
 			}
+			if (e?.dirty) await this.flush(newPath);
 		} catch (err) {
 			this.onError(err, `failed to move ink ${from} -> ${to}`);
-		}
-		if (e) {
-			e.lastSaved = moved;
-			if (e.dirty) await this.flush(newPath);
 		}
 		this.emit(newPath, { type: "rename", oldPath, newPath });
 	}
 
 	/** Note deleted: drop in-memory state and remove the sidecar. */
 	async delete(path: string): Promise<void> {
+		const rename = this.renamingTo.get(path);
+		if (rename) await rename;
+		const loading = this.loading.get(path);
+		if (loading) await loading;
 		const e = this.entries.get(path);
 		if (e) {
 			if (e.timer !== null) this.timers.clearTimeout(e.timer);
@@ -966,13 +989,18 @@ export class InkStore {
 		}
 	}
 
-	private async write(path: string, e: Entry, data: string | null): Promise<void> {
+	private async readSidecar(side: string): Promise<string | null> {
+		return await this.adapter.exists(side) ? this.adapter.read(side) : null;
+	}
+
+	private async write(path: string, e: Entry, snapshot: string | null, mergeVersion: number): Promise<void> {
 		const side = this.sidecarPath(path);
-		if (e.readOnly) {
-			this.onError(new Error("sidecar could not be read"), `not saving ink for ${path}`);
-			return;
-		}
 		try {
+			// Sync may have changed the file while this save was queued, even before its change event.
+			if (snapshot !== null) await this.ensureParent(side);
+			const disk = await this.readSidecar(side);
+			this.mergeDiskInk(path, e, disk);
+			const data = mergeVersion === e.mergeVersion ? snapshot : sidecarData(e.ink);
 			// A damaged sidecar is never deleted just because nothing could be parsed from it.
 			if (data === null && e.backup !== null) return;
 			if (e.backup !== null && data !== e.lastSaved) {
@@ -980,16 +1008,10 @@ export class InkStore {
 				e.backup = null;
 			}
 			if (data === null) {
-				if (await this.adapter.exists(side)) await this.adapter.remove(side);
+				if (disk !== null) await this.adapter.remove(side);
 				e.lastSaved = null;
 			} else if (data !== e.lastSaved) {
-				await this.ensureParent(side);
-				e.writing = data;
-				try {
-					await this.adapter.write(side, data);
-				} finally {
-					e.writing = undefined;
-				}
+				await this.adapter.write(side, data);
 				e.lastSaved = data;
 			}
 		} catch (err) {

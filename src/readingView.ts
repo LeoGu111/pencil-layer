@@ -71,6 +71,7 @@ export interface ReadingHost {
 	app: App;
 	store: InkStore;
 	getSettings(): PencilSettings;
+	isNoteEnabled?(path: string): boolean;
 	updateSettings(patch: Partial<PencilSettings>): void;
 	/**
 	 * [Stage H] A print run starts: include ink, and in which style? (one-shot export override, else
@@ -86,7 +87,8 @@ const SVG_CLASS = "pl-reading-ink";
 /** Set on a section whose bottom margin we enlarged (room for ink in collapsed blank lines). */
 const GAP_ATTR = "data-pl-gap";
 const HOST_CLASS = "pl-reading-host";
-/** [Stage I] Spacer inside the note's last section: room for ink below the end of the note. */
+const FINAL_HOST_CLASS = "pl-reading-final-host";
+/** In-flow spacer for ink that extends below the section's rendered Markdown. */
 const ROOM_CLASS = "pl-reading-room";
 const ROOM_SLICE_CLASS = "pl-reading-room-slice";
 /** Legacy space block class (cleaned up if present on re-render). */
@@ -111,8 +113,8 @@ interface Layout {
 	 * hangs off (character or line) scale by it; the strokes themselves don't (docStyle.ts).
 	 */
 	yScale?: number;
-	/** Printable sheet height in px during PDF export (for clean multi-page slicing). */
-	pageHeight?: number;
+	/** Tracks page positions across print sections, including forced continuation breaks. */
+	pager?: Pager;
 	fixedPageBreaks?: boolean;
 	/** Viewport Y of the print root's top edge (page 1 start) for page-offset slicing. */
 	printTop?: number;
@@ -542,7 +544,7 @@ function clearSection(el: HTMLElement): void {
 	removeSpaces(el);
 	for (const c of Array.from(el.children)) if (isOurs(c)) c.remove();
 	if (el.classList.contains(HOST_CLASS)) {
-		el.classList.remove(HOST_CLASS);
+		el.classList.remove(HOST_CLASS, FINAL_HOST_CLASS);
 		el.style.removeProperty("position");
 	}
 	setGap(el, 0);
@@ -703,18 +705,28 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 
 	const placedBoxes = boxes.map(({ box, line }) => {
 		const y = yOf(line) + box.y;
-		const bottom = y + boxHeight(box.value);
+		const bottom = y + boxHeight(doc, box);
 		gPen.appendChild(renderBox(doc, box, y));
 		inkBottom = Math.max(inkBottom, bottom);
 		drawn++;
 		return { box, y, bottom };
 	});
 	const sectionTop = lay.printTop !== undefined ? Math.max(0, (top - lay.printTop) / sy) : 0;
-	const requestedRoom = requestedPages > 1 && lay.pageHeight ? requestedPages * lay.pageHeight - sectionTop - height : 0;
+	const pager = lay.pager;
+	const sectionEnd = sectionTop + height;
+	const pageRoom = pager?.room(sectionEnd) ?? Infinity;
+	const firstRoom = lay.fixedPageBreaks && pager && sectionEnd > 0 && pageRoom === pager.pageHeight ? 0 : pageRoom;
+	const requestedRoom = requestedPages > 1 && pager ? requestedPages * pager.pageHeight - sectionEnd : 0;
 	// In guided print, cosmetic padding past a cut would create a trailing blank sheet.
 	const pad = atEnd && lay.fixedPageBreaks ? 0 : atEnd ? 2 : 4;
 	const inkRoom = reserveSpace(inkBottom, height, range.to - lineEnd, lh, { atEnd, pad });
-	const roomPx = Math.max(requestedRoom, inkRoom);
+	// A text box that continues onto another sheet needs space for all its rows, even
+	// when there are fewer blank Markdown lines before the next section.
+	const boxRoom = placedBoxes.reduce((room, { bottom }) => {
+		const beyondBlock = bottom - height;
+		return beyondBlock > firstRoom ? Math.max(room, beyondBlock) : room;
+	}, 0);
+	const roomPx = Math.max(requestedRoom, inkRoom, boxRoom);
 	const paperH = Math.max(svgH, Math.ceil(height + Math.max(0, roomPx)));
 	appendReadingDefs(doc, svg, {
 		graphite: needsGraphite,
@@ -728,71 +740,72 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 	for (const c of existing) c.remove();
 	for (const c of Array.from(el.children)) if (c.classList.contains(ROOM_SLICE_CLASS)) c.remove();
 	if (!el.classList.contains(HOST_CLASS)) el.classList.add(HOST_CLASS);
+	el.classList.toggle(FINAL_HOST_CLASS, atEnd);
 	el.appendChild(svg);
-	// Room for ink drawn in the blank lines below the block (they collapse in Reading view).
-	// The note's last section also makes room for ink drawn below the end of the note (Stage I).
-	if (lay.print && atEnd && lay.pageHeight && roomPx > 0) {
-		const sectionEnd = sectionTop + height;
-		const room = new Pager(lay.pageHeight).room(sectionEnd);
-		const firstRoom = lay.fixedPageBreaks && sectionEnd > 0 && room === lay.pageHeight ? 0 : room;
-		if (roomPx > firstRoom) {
-			const extents = lay.fixedPageBreaks ? [] : padExtents(placed.map((p) => ({ from: p.from - height, to: p.to - height })));
-			const plan = planSlices(roomPx, extents, {
-				pageHeight: lay.pageHeight, firstRoom,
-				minFirst: lay.fixedPageBreaks ? 0 : undefined,
-			});
-			if (plan.slices.length > 1 || plan.breakFirst) {
-				const w = Math.max(1, Math.round(elRect.width / sx));
-				// Clip main SVG strictly at end of page 1 content (or slice 0) so continuation slices draw pages 2+ cleanly.
-				svg.classList.add("pl-reading-slice-svg");
-				setSvgClip(svg, true);
-				if (plan.breakFirst) {
-					svg.setAttribute("height", String(Math.max(1, Math.ceil(height))));
-					setGap(el, 0, true, height, sy);
-				} else {
-					const firstSlice = plan.slices[0];
-					svg.setAttribute("height", String(Math.max(1, Math.ceil(height + firstSlice.to))));
-					setGap(el, Math.ceil(firstSlice.to - firstSlice.from), true, height, sy);
-				}
-				const startSlice = plan.breakFirst ? 0 : 1;
-				for (let si = startSlice; si < plan.slices.length; si++) {
-					const slice = plan.slices[si];
-					const sliceH = Math.max(1, Math.ceil(slice.to - slice.from));
-					const div = el.createDiv({ cls: `${ROOM_CLASS} ${ROOM_SLICE_CLASS}`, attr: { "aria-hidden": "true" } });
-					div.style.height = `${sliceH}px`;
-					const sliceSvg = createReadingSvg(doc, `${SVG_CLASS} pl-reading-slice-svg`, w, sliceH, multiply, true);
-					const sgHl = svgEl(doc, "g");
-					sgHl.setAttribute("class", "pl-hl");
-					const sgPen = svgEl(doc, "g");
-					sgPen.setAttribute("class", "pl-pen");
-					for (const { box, y, bottom } of placedBoxes) {
-						if (inSlice({ from: y - height, to: bottom - height }, slice))
-							sgPen.appendChild(renderBox(doc, box, y - height - slice.from));
-					}
-					let sliceGraphite = false;
-					for (const item of placed) {
-						const localBand = { from: item.from - height, to: item.to - height };
-						if (!inSlice(localBand, slice)) continue;
-						const p = svgEl(doc, "path");
-						p.setAttribute("d", item.d);
-						const ty = item.y - height - slice.from;
-						const r2 = (v: number) => Math.round(v * 100) / 100;
-						if (ty !== 0 || item.x !== 0) p.setAttribute("transform", `translate(${r2(item.x)} ${r2(ty)})`);
-						if (paintPath(p, item.s, target)) sliceGraphite = true;
-						(item.s.tool === "highlighter" ? sgHl : sgPen).appendChild(p);
-					}
-					appendReadingDefs(doc, sliceSvg, {
-						graphite: sliceGraphite,
-						paperTemplate: activePaper,
-						paperWidth: w,
-						paperHeight: sliceH,
-						patId: activePaper ? `pl-paper-rd-${activePaper}-s${si}` : "",
-					});
-					sliceSvg.append(sgHl, sgPen);
-					div.appendChild(sliceSvg);
-				}
-				return drawn;
+	// Room for ink in collapsed blank lines and in continuations across printed sheets.
+	if (pager && roomPx > firstRoom) {
+		const extents = lay.fixedPageBreaks ? [] : padExtents([
+			...placed.map(item => ({ from: item.from - height, to: item.to - height })),
+			...placedBoxes.map(({ y, bottom }) => ({ from: y - height, to: bottom - height })),
+		]);
+		const plan = planSlices(roomPx, extents, {
+			pageHeight: pager.pageHeight, firstRoom,
+			minFirst: lay.fixedPageBreaks ? 0 : undefined,
+		});
+		if (plan.slices.length > 1 || plan.breakFirst) {
+			const w = Math.max(1, Math.round(elRect.width / sx));
+			// Clip main SVG strictly at end of page 1 content (or slice 0) so continuation slices draw pages 2+ cleanly.
+			svg.classList.add("pl-reading-slice-svg");
+			setSvgClip(svg, true);
+			if (plan.breakFirst) {
+				svg.setAttribute("height", String(Math.max(1, Math.ceil(height))));
+				setGap(el, 0, true, height, sy);
+			} else {
+				const firstSlice = plan.slices[0];
+				svg.setAttribute("height", String(Math.max(1, Math.ceil(height + firstSlice.to))));
+				setGap(el, Math.ceil(firstSlice.to - firstSlice.from), true, height, sy);
 			}
+			const startSlice = plan.breakFirst ? 0 : 1;
+			let lastSlice: HTMLElement | null = null;
+			for (let si = startSlice; si < plan.slices.length; si++) {
+				const slice = plan.slices[si];
+				const sliceH = Math.max(1, Math.ceil(slice.to - slice.from));
+				const div = el.createDiv({ cls: `${ROOM_CLASS} ${ROOM_SLICE_CLASS}`, attr: { "aria-hidden": "true" } });
+				div.style.height = `${sliceH}px`;
+				const sliceSvg = createReadingSvg(doc, `${SVG_CLASS} pl-reading-slice-svg`, w, sliceH, multiply, true);
+				const sgHl = svgEl(doc, "g");
+				sgHl.setAttribute("class", "pl-hl");
+				const sgPen = svgEl(doc, "g");
+				sgPen.setAttribute("class", "pl-pen");
+				for (const { box, y, bottom } of placedBoxes) {
+					if (inSlice({ from: y - height, to: bottom - height }, slice))
+						sgPen.appendChild(renderBox(doc, box, y - height - slice.from));
+				}
+				let sliceGraphite = false;
+				for (const item of placed) {
+					const localBand = { from: item.from - height, to: item.to - height };
+					if (!inSlice(localBand, slice)) continue;
+					const p = svgEl(doc, "path");
+					p.setAttribute("d", item.d);
+					const ty = item.y - height - slice.from;
+					const r2 = (v: number) => Math.round(v * 100) / 100;
+					if (ty !== 0 || item.x !== 0) p.setAttribute("transform", `translate(${r2(item.x)} ${r2(ty)})`);
+					if (paintPath(p, item.s, target)) sliceGraphite = true;
+					(item.s.tool === "highlighter" ? sgHl : sgPen).appendChild(p);
+				}
+				appendReadingDefs(doc, sliceSvg, {
+					graphite: sliceGraphite,
+					paperTemplate: activePaper,
+					paperWidth: w,
+					paperHeight: sliceH,
+					patId: activePaper ? `pl-paper-rd-${activePaper}-s${si}` : "",
+				});
+				sliceSvg.append(sgHl, sgPen);
+				div.appendChild(sliceSvg);
+				lastSlice = div;
+			}
+			if (lastSlice) pager.pageAt(sectionTop + (lastSlice.getBoundingClientRect().top - top) / sy);
+			return drawn;
 		}
 	}
 	setGap(el, roomPx, atEnd, height, sy);
@@ -913,7 +926,7 @@ export class ReadingInk {
 			ctx.addChild(child);
 			const RO = el.ownerDocument.defaultView?.ResizeObserver ?? (typeof ResizeObserver !== "undefined" ? ResizeObserver : null);
 			if (RO) {
-				s.ro = new RO(() => this.layout(s));
+				s.ro = new RO(() => this.schedule(s.path));
 				s.ro.observe(el);
 			}
 			this.byEl.set(el, s);
@@ -963,10 +976,19 @@ export class ReadingInk {
 		}, 0);
 	}
 
-	/** Lay out all attached Reading-view sections of one note in line order with stroke deduplication. */
+	/** Each reading pane owns its own section ranges and stroke deduplication. */
 	private layoutPath(path: string): void {
-		const list = [...(this.sections.get(path) ?? [])];
-		if (list.length === 0) return;
+		const panes = new Map<Element | Document, Section[]>();
+		for (const section of this.sections.get(path) ?? []) {
+			const pane = section.el.closest(".markdown-preview-view") ?? section.el.ownerDocument;
+			const sections = panes.get(pane);
+			if (sections) sections.push(section);
+			else panes.set(pane, [section]);
+		}
+		for (const sections of panes.values()) this.layoutSections(sections);
+	}
+
+	private layoutSections(list: Section[]): void {
 		const withInfo: { sec: Section; info: { text: string; lineStart: number; lineEnd: number } | null }[] = list.map((sec) => {
 			let info: { text: string; lineStart: number; lineEnd: number } | null = null;
 			try {
@@ -993,6 +1015,10 @@ export class ReadingInk {
 		nextStart?: number,
 	): void {
 		const { el } = sec;
+		if (this.host.isNoteEnabled?.(sec.path) === false) {
+			clearSection(el);
+			return;
+		}
 		let info = preInfo;
 		if (info === undefined) {
 			try {
@@ -1053,7 +1079,7 @@ export class ReadingInk {
 		// Document style first (synchronously, even without ink): everything measured below — block
 		// heights, line marks, character rects — is measured against the document-style text.
 		this.applyStyle(el, style);
-		if (!withInk) return;
+		if (!withInk || this.host.isNoteEnabled?.(path) === false) return;
 		const promises = (ctx as unknown as { promises?: Promise<unknown>[] }).promises;
 		let self: Promise<void> | null = null;
 		self = (async () => {
@@ -1164,11 +1190,12 @@ export class ReadingInk {
 		if (isEmptyInk(ink) && !printPaper) return;
 		const drawnIds = new Set<string>();
 		const fixedPageBreaks = this.host.getSettings().pageGuide !== "off";
+		const pager = new Pager(pageHeight);
 		if (hosts.length === 0) {
 			// No metadata: the whole note as one block (proportional placement).
 			drawSection(
 				container,
-				{ lines, lineStart: 0, lineEnd: lines.length - 1, range: { from: 0, to: lines.length - 1 }, print: true, yScale, pageHeight, printTop, fixedPageBreaks, drawnIds, paperTemplate, includePaperInPdf },
+				{ lines, lineStart: 0, lineEnd: lines.length - 1, range: { from: 0, to: lines.length - 1 }, print: true, yScale, pager, printTop, fixedPageBreaks, drawnIds, paperTemplate, includePaperInPdf },
 				ink,
 			);
 			return;
@@ -1178,7 +1205,7 @@ export class ReadingInk {
 			const range = ownedRange(lines, h.lineStart, h.lineEnd, { nextStart, isFirst: i === 0 });
 			drawSection(
 				h.el,
-				{ lines, lineStart: h.lineStart, lineEnd: h.lineEnd, range, print: true, yScale, pageHeight, printTop, fixedPageBreaks, drawnIds, paperTemplate, includePaperInPdf },
+				{ lines, lineStart: h.lineStart, lineEnd: h.lineEnd, range, print: true, yScale, pager, printTop, fixedPageBreaks, drawnIds, paperTemplate, includePaperInPdf },
 				ink,
 			);
 		});

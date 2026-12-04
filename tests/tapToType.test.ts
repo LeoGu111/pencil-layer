@@ -94,7 +94,7 @@ describe("TapToTypeController", () => {
 		vi.unstubAllGlobals();
 	});
 
-	function makeController(tapToType: boolean, initialText = "Hello") {
+	function makeController(tapToType: boolean, initialText = "Hello", usesTextBoxes = false) {
 		let state = EditorState.create({ doc: initialText });
 		const contentDOM = Object.assign(new EventTarget(), {
 			contains: () => false,
@@ -149,6 +149,7 @@ describe("TapToTypeController", () => {
 			cancelAnimationFrame: vi.fn(),
 		});
 
+		const openTextBox = vi.fn(() => true);
 		ctrl = new TapToTypeController(view, {
 			isDestroyed: () => false,
 			getSettings: () => ({ ...DEFAULT_SYNCED, ...defaultLocal(true), tapToType }),
@@ -157,19 +158,44 @@ describe("TapToTypeController", () => {
 			isDeskSelectActive: () => false,
 			isUiTarget: () => false,
 			isInteractiveEditorTarget: () => false,
+			usesTextBoxes: () => usesTextBoxes,
+			openTextBox,
 			refreshGeometry: () => ({ width: 500 }),
 			getSvgRect: () => ({ left: 0, top: 0, width: 500, height: 800, right: 500, bottom: 800, x: 0, y: 0, toJSON: () => ({}) }),
 			clientToOverlay: (x, y) => [x, y],
 			effectiveScaleX: () => 1,
 		});
 
+		const touchAt = (x: number, y: number) => ({
+			pointerId: 1, pointerType: "touch", button: 0, clientX: x, clientY: y, isPrimary: true, target: scrollDOM,
+		} as unknown as PointerEvent);
 		const tapAt = (x: number, y: number) => {
-			ctrl.trackPointerDown({ pointerId: 1, pointerType: "touch", button: 0, clientX: x, clientY: y, target: scrollDOM } as unknown as PointerEvent);
-			ctrl.trackPointerEnd({ pointerId: 1, pointerType: "touch", clientX: x, clientY: y, isPrimary: true, target: scrollDOM } as unknown as PointerEvent, true);
+			ctrl.trackPointerDown(touchAt(x, y));
+			ctrl.trackPointerEnd(touchAt(x, y), true);
 		};
 
-		return { ctrl, view, contentDOM, getDoc: () => state.doc.toString(), getHead: () => state.selection.main.head, tapAt, dispatch, flushRaf: () => rafQueue.splice(0).forEach((cb) => cb(16)) };
+		return { ctrl, view, contentDOM, getDoc: () => state.doc.toString(), getHead: () => state.selection.main.head, tapAt, touchAt, openTextBox, dispatch, flushRaf: () => rafQueue.splice(0).forEach((cb) => cb(16)) };
 	}
+
+	it("captures a finger tap to open a text box without editing Markdown", () => {
+		const { ctrl, tapAt, openTextBox, dispatch } = makeController(true, "Hello", true);
+		tapAt(80, 90);
+		const mouse = { button: 0, clientX: 80, clientY: 90 };
+		expect(ctrl.handleTextBoxMouse({ ...mouse, type: "mousedown" } as MouseEvent)).toBe(true);
+		expect(ctrl.handleTextBoxMouse({ ...mouse, type: "click" } as MouseEvent)).toBe(true);
+		expect(ctrl.handleTextBoxMouse({ ...mouse, type: "click" } as MouseEvent)).toBe(false);
+		expect(openTextBox).toHaveBeenCalledExactlyOnceWith(80, 90);
+		expect(dispatch).not.toHaveBeenCalled();
+	});
+
+	it("ignores a finger scroll when placing text boxes", () => {
+		const { ctrl, touchAt, openTextBox } = makeController(true, "Hello", true);
+		ctrl.trackPointerDown(touchAt(80, 90));
+		ctrl.trackPointerMove(touchAt(80, 140));
+		ctrl.trackPointerEnd(touchAt(80, 90), true);
+		expect(ctrl.handleTextBoxMouse({ type: "click", button: 0, clientX: 80, clientY: 90 } as MouseEvent)).toBe(false);
+		expect(openTextBox).not.toHaveBeenCalled();
+	});
 
 	it("does not insert \\n or NBSP when tapToType is disabled", () => {
 		const { getDoc, tapAt } = makeController(false, "Hello");

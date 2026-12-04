@@ -4,7 +4,7 @@
     "target": "ES2018",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["DOM", "DOM.Iterable", "ES2018", "ES2019.Array", "ES2019.Object"],
+		"lib": ["DOM", "DOM.Iterable", "ES2018", "ES2019.Array", "ES2019.Object", "ES2022.Intl"],
     "strict": true,
     "noImplicitAny": true,
     "noImplicitReturns": true,

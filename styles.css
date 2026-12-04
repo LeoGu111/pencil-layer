@@ -1933,7 +1933,7 @@ body.theme-dark {
 .pl-reading-slice-svg {
 	overflow: hidden !important;
 }
-.print .markdown-preview-view:has(.pl-reading-room) {
+.print .markdown-preview-view:has(.pl-reading-final-host .pl-reading-room) {
 	padding-bottom: 0 !important;
 }
 
@@ -2650,8 +2650,6 @@ body.theme-light {
 }
 
 .pl-box-layer { pointer-events: none; }
-.pl-box-layer.is-editable .pl-box-surface,
-.pl-box-layer.is-editable .pl-paper-text rect { pointer-events: all; cursor: text; }
 .pl-paper-text text { white-space: pre; font: 15px monospace; fill: var(--text-normal, #222); }
 .pl-box-layer.is-editable .pl-paper-text rect { stroke: var(--background-modifier-border); }
 .pl-box-editor { pointer-events: all; display: block; }

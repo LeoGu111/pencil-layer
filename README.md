@@ -92,11 +92,13 @@ Install the plugin on each device (or let Obsidian Sync sync your plugins: **Set
 ## Getting started
 
 1. Open a note in the editor (Live Preview or Source mode). The floating toolbar appears at the bottom of the note.
-2. **Write with your pen** anywhere on the note. Scroll with your finger (or pinch with two fingers to zoom). Type with the keyboard as usual, because the cursor stays where it was.
+2. **Write with your pen** anywhere on the note. Scroll with your finger or pinch with two fingers to zoom. On iPad, tap with your finger to place or edit a text box. On desktop, select **T** in the toolbar first.
 3. Pick a tool on the toolbar. **Tap the active tool again** to open its options.
 4. Use **Undo / Redo** on the toolbar for ink. Editor undo (Ctrl/Cmd+Z) undoes text.
 
 On a computer without a pen, open the toolbar's **⋯ → Mouse draws** to draw with the mouse. Otherwise the mouse reads and selects ink (see [Desktop](#desktop-mouse-select-tool-and-keyboard-shortcuts)).
+
+Use **Disable Ink Pages for this note** in the note's **⋯** menu to edit it with the regular Obsidian editor. Use **Enable Ink Pages for this note** to bring back the saved ink and text boxes. The command palette also offers **Ink Pages: Enable or disable for this note**. The choice is saved in the note's `ink-pages` property.
 
 ## Guide
 

@@ -29,6 +29,11 @@ class FakeAdapter implements InkAdapter {
 	async remove(p: string) {
 		this.files.delete(p);
 	}
+	async rename(p: string, to: string) {
+		const data = await this.read(p);
+		this.files.delete(p);
+		this.files.set(to, data);
+	}
 	async mkdir(p: string) {
 		const parts = p.split("/");
 		for (let i = 1; i <= parts.length; i++) this.dirs.add(parts.slice(0, i).join("/"));
@@ -540,6 +545,50 @@ describe("InkStore", () => {
 		expect(onDisk(".pencil/b/c.md.json")!.strokes).toHaveLength(1);
 	});
 
+	it("keeps the loaded ink and transfers its subscription when renamed during the first read", async () => {
+		const stroke = mk();
+		fs.files.set(SIDE, serializeInkFile({ version: 1, contentWidth: 0, strokes: [stroke] }));
+		const read = fs.read.bind(fs);
+		let releaseRead!: () => void;
+		const blocked = new Promise<void>(resolve => { releaseRead = resolve; });
+		fs.read = vi.fn(async (path: string) => {
+			const data = await read(path);
+			await blocked;
+			return data;
+		});
+		const listener = vi.fn();
+		store.subscribe(NOTE, listener);
+		const loaded = store.load(NOTE);
+		await settle();
+		const renamed = store.rename(NOTE, "Renamed.md");
+		const opened = store.load("Renamed.md");
+		releaseRead();
+		await renamed;
+		expect(await opened).toBe(await loaded);
+		expect(store.get(NOTE)).toBeUndefined();
+		expect(store.get("Renamed.md")?.strokes[0].id).toBe(stroke.id);
+		expect(listener).toHaveBeenLastCalledWith("Renamed.md", { type: "rename", oldPath: NOTE, newPath: "Renamed.md" });
+	});
+
+	it("clears the in-memory ink when a note is deleted during the first read", async () => {
+		fs.files.set(SIDE, serializeInkFile({ version: 1, contentWidth: 0, strokes: [mk()] }));
+		const read = fs.read.bind(fs);
+		let releaseRead!: () => void;
+		const blocked = new Promise<void>(resolve => { releaseRead = resolve; });
+		fs.read = async path => {
+			const data = await read(path);
+			await blocked;
+			return data;
+		};
+		const loaded = store.load(NOTE);
+		await settle();
+		const deleted = store.delete(NOTE);
+		releaseRead();
+		await Promise.all([loaded, deleted]);
+		expect(store.get(NOTE)).toBeUndefined();
+		expect(fs.files.has(SIDE)).toBe(false);
+	});
+
 	it("delete removes sidecar and memory, cancels pending save", async () => {
 		const listener = vi.fn();
 		store.subscribe(NOTE, listener);
@@ -580,6 +629,21 @@ describe("InkStore", () => {
 		await store.flush(NOTE);
 		expect(fs.files.get(SIDE)).toBe("original");
 		expect(errors.length).toBeGreaterThan(0);
+	});
+
+	it("preserves local ink through a read failure and persists it once the sidecar is readable", async () => {
+		await fs.mkdir(".pencil/School/Physics");
+		fs.files.set(SIDE, serializeInkFile({ version: 1, contentWidth: 700, strokes: [mk({ id: "original" })] }));
+		fs.failRead = true;
+		await store.load(NOTE);
+		store.addStroke(NOTE, mk({ id: "local" }));
+		await store.flush(NOTE);
+		expect(onDisk()!.strokes.map(s => s.id)).toEqual(["original"]);
+
+		fs.failRead = false;
+		await store.reloadFromDisk(NOTE);
+		await store.flush(NOTE);
+		expect(onDisk()!.strokes.map(s => s.id)).toEqual(["original", "local"]);
 	});
 
 	it("save failures are reported, not thrown, and retried on next flush", async () => {
@@ -729,6 +793,32 @@ describe("InkStore", () => {
 			await remoteWrite([mk({ id: "r" })]);
 			expect(await store.reloadFromDisk(NOTE)).toBe(false);
 			expect(store.isLoaded(NOTE)).toBe(false);
+		});
+
+		it("persists remote additions when a local flush queues behind an external reload", async () => {
+			await remoteWrite([mk({ id: "original" })]);
+			await store.load(NOTE);
+			store.addStroke(NOTE, mk({ id: "local" }));
+			await remoteWrite([mk({ id: "original" }), mk({ id: "remote" })]);
+			const reload = store.reloadFromDisk(NOTE);
+			const flush = store.flush(NOTE);
+			await Promise.all([reload, flush]);
+			expect(ids()).toEqual(["original", "remote", "local"]);
+			expect(onDisk()?.strokes.map(stroke => stroke.id)).toEqual(ids());
+		});
+
+		it("merges a synced stroke delivered while a local flush is queued", async () => {
+			const original = mk({ id: "original" });
+			await remoteWrite([original]);
+			await store.load(NOTE);
+			store.addStroke(NOTE, mk({ id: "local" }));
+			const flush = store.flush(NOTE);
+			fs.files.set(SIDE, serializeInkFile({
+				version: 1, contentWidth: 700, strokes: [original, mk({ id: "remote" })],
+			}));
+			await Promise.all([flush, store.reloadFromDisk(NOTE)]);
+			expect(ids()).toEqual(["original", "remote", "local"]);
+			expect(onDisk()!.strokes.map(s => s.id)).toEqual(ids());
 		});
 
 		it("applies a remote change and notifies with type sync", async () => {

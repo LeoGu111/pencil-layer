@@ -1,4 +1,5 @@
 import { type FileManager, normalizePath, TFile, TFolder, type Vault } from "obsidian";
+import { newId } from "./model";
 import type { InkAdapter } from "./store";
 
 /**
@@ -55,6 +56,36 @@ export class VaultInkAdapter implements InkAdapter {
 		const f = this.file(p);
 		if (f) await this.fileManager.trashFile(f);
 		else if (await this.vault.adapter.exists(p)) await this.vault.adapter.remove(p);
+	}
+
+	async rename(path: string, newPath: string): Promise<void> {
+		const from = normalizePath(path);
+		const to = normalizePath(newPath);
+		if (from === to) return;
+		const file = this.file(from);
+		const move = (source: string, target: string) => file
+			? this.vault.rename(file, target)
+			: this.vault.adapter.rename(source, target);
+		if (from.toLowerCase() !== to.toLowerCase()) {
+			if (await this.exists(to)) throw new Error(`Sidecar already exists at ${to}`);
+			await move(from, to);
+			return;
+		}
+
+		// Case-insensitive filesystems resolve both names to the same file.
+		const temporary = `${from}.${newId()}.tmp`;
+		await move(from, temporary);
+		try {
+			if (await this.exists(to)) throw new Error(`Sidecar already exists at ${to}`);
+			await move(temporary, to);
+		} catch (err) {
+			try {
+				await move(temporary, from);
+			} catch (rollbackError) {
+				throw new Error(`Ink remains at ${temporary}; rename and rollback failed: ${String(err)}; ${String(rollbackError)}`);
+			}
+			throw err;
+		}
 	}
 
 	async mkdir(path: string): Promise<void> {

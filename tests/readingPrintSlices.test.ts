@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyInk, hashLine, type InkFile, type Stroke } from "../src/model";
+import { BOX_WIDTH, boxHeight, renderBox } from "../src/paperText";
 import { pageGuideMetrics } from "../src/pageGuides";
+import { PRINT_PAGE_CLEARANCE, printAreaHeight } from "../src/readingMap";
 import { DEFAULT_SYNCED, defaultLocal } from "../src/settings";
 
 vi.mock("obsidian", () => {
@@ -75,6 +77,7 @@ class FakeStyle {
 }
 
 class FakeDomNode {
+	textContent = "";
 	readonly children: FakeDomNode[] = [];
 	readonly classList: FakeClassList;
 	readonly style = new FakeStyle();
@@ -108,6 +111,10 @@ class FakeDomNode {
 		return this.children[0] ?? null;
 	}
 
+	get isConnected(): boolean {
+		return this === this.ownerDocument.body || (this.parentElement?.isConnected ?? false);
+	}
+
 	appendChild<T extends FakeDomNode>(child: T): T {
 		child.parentElement = this;
 		this.children.push(child);
@@ -123,7 +130,8 @@ class FakeDomNode {
 		let div!: FakeDomNode;
 		div = new FakeDomNode("DIV", this.ownerDocument, classes, () => {
 			const parentRect = this.getBoundingClientRect();
-			const ownTop = parentRect.top + this.children.filter((c) => c !== div).reduce((acc, c) => acc + c.getBoundingClientRect().height, 0);
+			const previous = this.children.slice(0, this.children.indexOf(div));
+			const ownTop = parentRect.top + previous.reduce((acc, c) => acc + c.getBoundingClientRect().height, 0);
 			const h = Number.parseFloat(div.style.height || "0") || 0;
 			return { left: parentRect.left, top: ownTop, right: parentRect.left + parentRect.width, bottom: ownTop + h, width: parentRect.width, height: h };
 		});
@@ -157,6 +165,10 @@ class FakeDomNode {
 
 	getBoundingClientRect() {
 		return this.rectFn();
+	}
+
+	getClientRects() {
+		return this.isConnected ? [this.getBoundingClientRect()] : [];
 	}
 
 	querySelectorAll(sel: string): FakeDomNode[] {
@@ -283,10 +295,69 @@ async function runPrintExport(opts: {
 	} as unknown as MarkdownPostProcessorContext;
 
 	await postProcessor!(container as unknown as HTMLElement, ctx);
-	return { container, hostDivs: container.children };
+	return { container, hostDivs: container.children, postProcessor: postProcessor! };
 }
 
+it("renders the same note's ink once in each open reading pane", async () => {
+	const noteText = "Rechnung";
+	const { container, postProcessor } = await runPrintExport({
+		noteText, sections: [], blocks: [], strokes: [],
+		textBoxes: [{ id: "result", anchor: { line: 0, hash: hashLine(noteText) }, x: 80, y: 0, value: "12 mA" }],
+	});
+	const doc = container.ownerDocument;
+	const panes = await Promise.all([1, 2].map(async () => {
+		const pane = doc.body.appendChild(new FakeDomNode("DIV", doc, ["markdown-preview-view"]));
+		const section = pane.appendChild(new FakeDomNode("DIV", doc, [], { height: 24 }));
+		await postProcessor(section as unknown as HTMLElement, {
+			sourcePath: "TestNote.md",
+			getSectionInfo: () => ({ text: noteText, lineStart: 0, lineEnd: 0 }),
+			addChild: () => {},
+		} as unknown as MarkdownPostProcessorContext);
+		return pane;
+	}));
+	await new Promise<void>(resolve => setTimeout(resolve, 0));
+	expect(panes.map(pane => pane.querySelectorAll(".pl-paper-text").length)).toEqual([1, 1]);
+});
+
 describe("PDF end-of-note slicing (Issue #5)", () => {
+	it("reserves the complete continuation for a box anchored before a later paragraph", async () => {
+		const pageHeight = Math.floor(printAreaHeight({ pageSize: "A4", margin: "0" }) - PRINT_PAGE_CLEARANCE);
+		const start = pageHeight - 70;
+		const noteText = "Rechnung\n\nErgebnis";
+		const { hostDivs } = await runPrintExport({
+			noteText,
+			sections: [
+				{ type: "paragraph", startLine: 0, endLine: 0 },
+				{ type: "paragraph", startLine: 2, endLine: 2 },
+			],
+			blocks: [
+				{ tag: "DIV", innerTag: "P", top: start, height: 24 },
+				{ tag: "DIV", innerTag: "P", top: start + 24, height: 24 },
+			],
+			strokes: [],
+			textBoxes: [{ id: "result", anchor: { line: 0, hash: hashLine("Rechnung") }, x: 80, y: 58, value: "12 mA\n24 mA" }],
+		});
+		const slice = hostDivs[0].querySelector(".pl-reading-room-slice");
+		expect(slice?.style.height).toBe("40px");
+		expect(slice?.querySelector(".pl-paper-text")?.getAttribute("transform")).toBe("translate(80 -12)");
+		expect(hostDivs[1].querySelector(".pl-paper-text")).toBeNull();
+	});
+
+	it("places the cut before a text box when automatic pagination would split a row", async () => {
+		const pageHeight = Math.floor(printAreaHeight({ pageSize: "A4", margin: "0" }) - PRINT_PAGE_CLEARANCE);
+		const y = pageHeight - 14;
+		const { hostDivs } = await runPrintExport({
+			noteText: "Rechnung", sections: [{ type: "paragraph", startLine: 0, endLine: 0 }],
+			blocks: [{ tag: "DIV", innerTag: "P", top: 0, height: 24 }],
+			strokes: [], guidesOff: true,
+			textBoxes: [{ id: "result", anchor: { line: 0, hash: hashLine("Rechnung") }, x: 80, y, value: "12 mA" }],
+		});
+		const main = hostDivs[0].children.find(node => node.tagName === "SVG");
+		expect(Number(main?.getAttribute("height"))).toBeLessThanOrEqual(y);
+		const slice = hostDivs[0].querySelector(".pl-reading-room-slice");
+		expect(slice?.querySelector(".pl-paper-text")?.getAttribute("transform")).toBe("translate(80 2)");
+	});
+
 	it("prints a text-only box on the second sheet", async () => {
 		const { hostDivs } = await runPrintExport({
 			noteText: "Rechnung", sections: [{ type: "paragraph", startLine: 0, endLine: 0 }],
@@ -415,4 +486,19 @@ describe("PDF end-of-note slicing (Issue #5)", () => {
 		expect(match).not.toBeNull();
 		expect(match![1]).not.toMatch(/mix-blend-mode\s*:\s*multiply/i);
 	});
+});
+
+it("wraps wide graphemes within the same box height used by ink layout and print", () => {
+	const doc = Object.assign(new FakeDocument(), {
+		createElement: () => ({ getContext: () => ({
+			measureText: (text: string) => ({ width: [...text].length * 20 }),
+		}) }),
+	}) as unknown as Document;
+	const grapheme = "\u{1f469}\u200d\u{1f4bb}";
+	const box = { id: "unicode", anchor: { line: 0, hash: "" }, x: 0, y: 0, value: grapheme.repeat(8) };
+	const rendered = renderBox(doc, box, 0);
+	const rows = Array.from(rendered.querySelectorAll("text"), row => row.textContent);
+	expect(rows).toEqual([grapheme.repeat(3), grapheme.repeat(3), grapheme.repeat(2)]);
+	expect(rendered.querySelector("rect")?.getAttribute("height")).toBe(String(boxHeight(doc, box)));
+	expect(rendered.querySelector("rect")?.getAttribute("width")).toBe(String(BOX_WIDTH));
 });
