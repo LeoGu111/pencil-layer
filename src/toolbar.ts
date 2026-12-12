@@ -1,36 +1,8 @@
 /**
- * Floating ink toolbar, Apple Markup style (M2 Stage A2, reworked in A3 + E): a translucent,
- * blurred capsule with circular buttons that floats over the note — one per Markdown leaf.
- *
- *   ( ⠿ | ↶ ↷ | ✎ ⌫ ▬ ◌ | ∿ ⋯ ∿  ● ● ● ● | ⋯ )
- *     grip  undo/redo  tools  options (fixed size)  more
- *
- * - Orientation (A3): horizontal when docked nearest the top or bottom of the leaf, vertical at the
- *   left or right; it switches live while dragging (`floating.ts nearestEdge`, with hysteresis) and
- *   the edge is stored per device next to the position.
- * - Fixed size (A3): the options area has the same size for every tool (the color strip scrolls
- *   inside it), so switching tools never resizes or moves the bar.
- * - Grip (Stage M, `grip.ts`): tap = collapse / expand (no separate button any more), drag = move,
- *   long-press (touch/pen, 500 ms) or right-click = snap-position menu (`floating.ts SNAP_PRESETS`).
- * - Collapsed (A3, Stage M): grip + undo/redo + tools + ⋯ — no presets/colors. Tapping the active
- *   tool opens its popover, which then also hosts the bar's options area (presets/widths + colors),
- *   so nothing is lost by collapsing, and ⋯ keeps view actions (Zoom, Page guides, PDF export) reachable.
- * - Tool popovers (Stage E): the first tap on a tool selects it; a tap on the active tool opens its
- *   settings popover (eraser, pen, highlighter, lasso). Popovers open toward the side of the leaf
- *   with more room (`popoverSide`) and are clamped inside it.
- * - Dragging (A3): only by the grip; from pointerdown until the drag ends, touch events are
- *   cancelled and stopped (grip + document capture) so Obsidian mobile's swipe gestures (sidebars,
- *   pull-down) never see them. Elsewhere gestures are untouched.
- * - Pencil (A3): buttons activate on pen pointerup (`tap.ts`) — the Pencil gets no reliable `click`.
- * - Slim desktop variant (Stage F): on desktop with "Mouse draws" off the bar shows
- *   Undo, Redo, Draw with mouse, AI, Select, Show/Hide ink and ⋯ (`is-slim`: the full drawing
- *   tools and options are hidden). Clicking Draw with mouse enables mouse drawing in one click;
- *   Select is a session toggle: first tap turns it on, a tap on the active Select opens its popover
- *   (rectangle / freeform, filter, "Done"). Same fixed size, drag, orientation and collapse.
- * - Visibility is per device (plugin settings); hidden in Reading view (CSS).
- * - Every press `preventDefault`s pointerdown/mousedown: the editor keeps focus and cursor.
- *
- * Tool state is global (plugin settings); every toolbar re-renders on `refresh()`.
+ * One floating toolbar per Markdown leaf. The grip moves, folds or docks the bar.
+ * The current axis length determines which controls move into popovers. The user's
+ * explicit collapse preference is independent of temporary split-view constraints.
+ * Pen taps use onTap to keep the editor cursor in place and avoid duplicate clicks.
  */
 import { MarkdownView, setIcon, setTooltip } from "obsidian";
 import { cssColor } from "./inkView";
@@ -71,9 +43,9 @@ import {
 import { SMOOTHING_LEVELS } from "./smoothing";
 import { blockStylusTouch, onTap } from "./tap";
 import type { ExportChoice } from "./exportOnce";
-import { otherStyle, styleExportLabel } from "./docStyle";
-import { PAGE_GUIDE_LABELS, PageGuideFormat } from "./pageGuides";
-import { PAPER_TEMPLATES, PAPER_TEMPLATE_LABELS, PaperTemplate } from "./paperTemplate";
+import { EXPORT_STYLES } from "./docStyle";
+import { PAGE_GUIDE_FORMATS, PAGE_GUIDE_LABELS } from "./pageGuides";
+import { PAPER_TEMPLATES, PAPER_TEMPLATE_LABELS } from "./paperTemplate";
 import { formatZoomPercent } from "./zoom";
 
 export interface ToolbarHost {
@@ -116,8 +88,8 @@ const PEN_FEEL_SPRITES: { feel: PenFeel; label: string; icon: string; path: stri
 	{ feel: "calligraphy", label: "Calligraphy", icon: "feather", path: "M2 12 L13 3 L22 10 L34 3 L23 15 L13 7Z" },
 ];
 const HL_WIDTHS: { key: HighlighterWidth; label: string }[] = [
-	{ key: "normal", label: "Highlighter, normal width" },
-	{ key: "wide", label: "Highlighter, wide" },
+	{ key: "normal", label: "Normal highlighter" },
+	{ key: "wide", label: "Wide highlighter" },
 ];
 const TOOL_ICONS: Record<ActiveTool, string> = {
 	pen: "pen-line",
@@ -199,25 +171,27 @@ export class InkToolbar {
 	private readonly rulerBtn: HTMLElement;
 	private readonly geometryBtn: HTMLElement;
 	private readonly mathBtn: HTMLElement;
-	private readonly aiBtn: HTMLElement;
+	private readonly history: HTMLElement;
+	private readonly extras: HTMLElement;
+	private readonly tools: HTMLElement;
+	private compact = false;
+	private narrow = false;
+	private hideColors = false;
+	private section: "Page" | "Tools" | "PDF" = "Page";
+	private exportChoice: ExportChoice = {};
+	private advancedPen = false;
 	/** Stage M: the separator after the options area (where `optionsEl` returns from a popover). */
 	private readonly optionsEndSep: HTMLElement;
 	/** [Stage F] slim desktop variant: Draw with mouse, Select tool, Show/Hide ink, and desktop Mouse draws toggle. */
 	private readonly mouseDrawBtn: HTMLElement;
 	private readonly selectBtn: HTMLElement;
-	private readonly inputBtn: HTMLElement;
 	private readonly textBtn: HTMLElement;
 	private readonly eyeBtn: HTMLElement;
 	private readonly mouseBtn: HTMLElement;
 	private shownEye: boolean | null = null;
 	private readonly optionsEl: HTMLElement;
 	private optionsKind: OptionsKind | null = null;
-	/** Preset/width buttons and color swatch slots of the current options. */
-	private readonly favGroup: HTMLElement;
-	private readonly favSlotBtns: HTMLElement[] = [];
-	private favKey: string | null = null;
 	private editingFavIndex: number | null = null;
-	private readonly variantBtns = new Map<string, { btn: HTMLElement; sample: SVGPathElement }>();
 	private colorSlotBtns: { btn: HTMLElement; dot: HTMLElement; value: string }[] = [];
 	private selectedColorSlot: { pen: number | null; highlighter: number | null } = { pen: null, highlighter: null };
 	private editingColorSlot: number | null = null;
@@ -290,21 +264,15 @@ export class InkToolbar {
 		// The drag starts with the grip press: Obsidian must not see this touch (mobile swipe gestures).
 		this.grip.addEventListener("touchstart", stopTouch, { passive: false });
 
-		const history = this.barEl.createDiv({ cls: "pl-group" });
+		const history = this.history = this.barEl.createDiv({ cls: "pl-group pl-history" });
 		this.undoBtn = this.button(history, "undo-2", "Undo ink", () => this.host.undoInk(this.view));
 		this.redoBtn = this.button(history, "redo-2", "Redo ink", () => this.host.redoInk(this.view));
-		this.barEl.createDiv({ cls: "pl-sep" });
+		this.barEl.createDiv({ cls: "pl-sep pl-history-sep" });
 
-		const tools = this.barEl.createDiv({ cls: "pl-group pl-tools" });
-		this.inputBtn = this.button(tools, "pencil-line", "Enable or disable handwriting", () => {
-			this.closePopover();
-			const s = this.host.getSettings();
-			this.host.updateSettings(
-				s.verticalSpace ? { paperInput: "ink", verticalSpace: false } : { paperInput: s.paperInput === "ink" ? "off" : "ink" },
-			);
-		});
+		const tools = this.tools = this.barEl.createDiv({ cls: "pl-group pl-tools" });
 		this.textBtn = this.button(tools, "type", "Place or edit a text box", () => {
 			this.closePopover();
+			if (this.host.isDeskSelecting()) this.host.setDeskSelect(false);
 			const s = this.host.getSettings();
 			this.host.updateSettings(
 				s.paperInput === "text"
@@ -312,19 +280,20 @@ export class InkToolbar {
 					: { paperInput: "text", inkVisible: true, verticalSpace: false },
 			);
 		});
-		this.inputBtn.addClass("pl-tool");
 		this.textBtn.addClass("pl-tool");
+		this.textBtn.dataset.tool = "text";
 		this.mouseDrawBtn = this.button(tools, "pen-line", "Draw with mouse (show pen & drawing tools)", () => {
 			this.closePopover();
-			this.host.updateSettings({ mouseDraws: true, tool: "pen", verticalSpace: false });
+			this.host.updateSettings({ mouseDraws: true, tool: "pen", paperInput: "ink", verticalSpace: false });
 		});
 		this.mouseDrawBtn.addClasses(["pl-tool", "pl-slim-only"]);
 		this.mouseDrawBtn.dataset.tool = "mouse-draw";
-		for (const t of ["pen", "eraser", "highlighter", "lasso"] as const) this.toolButton(tools, t);
-		this.rulerBtn = this.button(tools, "ruler", "Ruler / Set square / Compass (tap again for options)", () => {
+		for (const t of ["pen", "highlighter", "eraser", "lasso"] as const) this.toolButton(tools, t);
+		const extras = this.extras = this.barEl.createDiv({ cls: "pl-group pl-extras pl-full-only" });
+		this.rulerBtn = this.button(extras, "ruler", "Ruler / Set square / Compass (tap again for options)", () => {
 			const s = this.host.getSettings();
 			const anyGuide = s.ruler || s.setSquare || s.compass;
-			if (!anyGuide || s.verticalSpace) {
+			if (!anyGuide || s.verticalSpace || s.paperInput !== "ink") {
 				this.closePopover();
 				this.host.updateSettings({
 					tool: "pen",
@@ -343,13 +312,13 @@ export class InkToolbar {
 		this.rulerBtn.addClasses(["pl-tool", "pl-full-only"]);
 		this.rulerBtn.setAttribute("aria-haspopup", "menu");
 		this.rulerBtn.setAttribute("aria-expanded", "false");
-		this.geometryBtn = this.button(tools, "shapes", "Shapes", () => this.togglePopover("geometry", this.geometryBtn));
+		this.geometryBtn = this.button(extras, "shapes", "Shapes", () => this.togglePopover("geometry", this.geometryBtn));
 		this.geometryBtn.addClasses(["pl-tool", "pl-full-only"]);
 		this.geometryBtn.setAttribute("aria-haspopup", "menu");
 		this.geometryBtn.setAttribute("aria-expanded", "false");
-		this.mathBtn = this.button(tools, null, "Formula mode: handwriting → LaTeX", () => {
+		this.mathBtn = this.button(extras, null, "Formula mode: handwriting → LaTeX", () => {
 			const s = this.host.getSettings();
-			const next = s.verticalSpace ? true : !s.mathMode;
+			const next = s.verticalSpace || s.paperInput !== "ink" || !s.mathMode;
 			this.closePopover();
 			this.host.updateSettings({
 				mathMode: next,
@@ -358,18 +327,14 @@ export class InkToolbar {
 		});
 		this.mathBtn.addClasses(["pl-tool", "pl-full-only"]);
 		this.mathBtn.appendChild(createFxSvgIcon(this.mathBtn.ownerDocument, 20));
-		this.aiBtn = this.button(tools, "sparkles", "Gemini AI assistant (ask questions)", () => {
-			this.closePopover();
-			this.host.openAssistantForView(this.view);
-		});
-		this.aiBtn.addClass("pl-tool");
 		// [Stage F] desktop Select tool (slim variant only).
 		this.selectBtn = this.button(tools, SELECT_ICON, SELECT_OFF_LABEL, () => {
 			if (this.host.isDeskSelecting()) {
 				this.togglePopover("select", this.selectBtn);
 			} else {
 				this.closePopover();
-				if (this.host.getSettings().verticalSpace) this.host.updateSettings({ verticalSpace: false });
+				const s = this.host.getSettings();
+				if (s.verticalSpace || s.paperInput !== "ink") this.host.updateSettings({ verticalSpace: false, paperInput: "ink" });
 				this.host.setDeskSelect(true);
 			}
 		});
@@ -378,8 +343,7 @@ export class InkToolbar {
 		this.selectBtn.setAttribute("aria-haspopup", "menu");
 		this.selectBtn.setAttribute("aria-expanded", "false");
 
-		this.barEl.createDiv({ cls: "pl-sep pl-exp pl-full-only" });
-		this.favGroup = this.barEl.createDiv({ cls: "pl-group pl-favorites pl-exp pl-full-only" });
+		this.barEl.createDiv({ cls: "pl-sep pl-exp pl-full-only pl-options-sep" });
 		this.optionsEl = this.barEl.createDiv({ cls: "pl-options pl-exp pl-full-only" });
 
 		// End group: ⋯ stays visible when collapsed; slim-only Hide ink and full-only Mouse draws collapse into ⋯.
@@ -393,7 +357,7 @@ export class InkToolbar {
 			this.closePopover();
 			this.host.updateSettings({ mouseDraws: !this.host.getSettings().mouseDraws });
 		});
-		this.mouseBtn.addClasses(["pl-exp", "pl-full-only"]);
+		this.mouseBtn.addClasses(["pl-exp", "pl-full-only", "pl-mouse"]);
 		this.moreBtn = this.button(end, "more-horizontal", "More", () => this.togglePopover("more", this.moreBtn));
 		this.moreBtn.setAttribute("aria-haspopup", "menu");
 		this.moreBtn.setAttribute("aria-expanded", "false");
@@ -409,15 +373,15 @@ export class InkToolbar {
 
 	refresh(): void {
 		const s = this.host.getSettings();
-		for (const [button, mode] of [[this.inputBtn, "ink"], [this.textBtn, "text"]] as const) {
-			button.toggleClass("is-active", s.paperInput === mode);
-			button.setAttribute("aria-pressed", String(s.paperInput === mode));
-		}
+		this.textBtn.toggleClass("is-active", s.paperInput === "text");
+		this.textBtn.setAttribute("aria-pressed", String(s.paperInput === "text"));
+		this.el.toggleClass("is-paused", s.paperInput !== "ink");
+		this.moreBtn.toggleClass("is-active", s.paperInput === "off" || s.verticalSpace);
 		this.el.toggleClass("is-hidden", !s.toolbarVisible);
 		if (!s.toolbarVisible) this.closePopover();
 		this.el.toggleClass("is-collapsed", s.toolbarCollapsed);
 		this.grip.setAttribute("aria-expanded", String(!s.toolbarCollapsed));
-		// [Stage F] slim desktop variant (Mouse draws off): Undo, Redo, Draw with mouse, AI, Select, Show/Hide ink, ⋯.
+		// [Stage F] slim desktop variant (Mouse draws off): Undo, Redo, Text, Draw with mouse, Select, Show/Hide ink, ⋯.
 		const slim = this.host.isSlim();
 		const selecting = this.host.isDeskSelecting();
 		this.el.toggleClass("is-slim", slim);
@@ -432,8 +396,7 @@ export class InkToolbar {
 			setTooltip(this.mouseBtn, mouseLabel, { placement: "top" });
 		}
 		if (this.popoverKind === "select" && !selecting) this.closePopover();
-		if (this.popoverKind === "geometry" && slim) this.closePopover();
-		if (this.popoverKind === "ruler" && slim) this.closePopover();
+		if (slim && this.popoverKind && TOOL_POPOVERS.has(this.popoverKind)) this.closePopover();
 		this.selectBtn.toggleClass("is-active", selecting);
 		// [Stage H] Select on is obvious: solid accent button + accent ring around the bar; the label says how out.
 		this.el.toggleClass("is-selecting", selecting);
@@ -472,17 +435,20 @@ export class InkToolbar {
 			this.closePopover();
 		}
 		this.el.toggleClass("is-vertical-space", s.verticalSpace);
-		this.rulerBtn.toggleClass("is-active", !s.verticalSpace && (s.ruler || s.setSquare || s.compass));
-		this.rulerBtn.toggleClass("is-open", this.popoverKind === "ruler");
-		this.geometryBtn.toggleClass("is-active", (s.tool === "pen" && s.penShape !== "freehand") || s.verticalSpace);
-		this.mathBtn.toggleClass("is-active", !s.verticalSpace && s.mathMode);
+		this.rulerBtn.toggleClass("is-active", s.paperInput === "ink" && !s.verticalSpace && (s.ruler || s.setSquare || s.compass));
+		this.rulerBtn.toggleClass("is-open", !this.compact && this.popoverKind === "ruler");
+		const shaping = s.paperInput === "ink" && s.tool === "pen" && s.penShape !== "freehand" && !s.verticalSpace;
+		this.geometryBtn.toggleClass("is-active", shaping);
+		this.mathBtn.toggleClass("is-active", s.paperInput === "ink" && !s.verticalSpace && s.mathMode);
+		this.mathBtn.setAttribute("aria-pressed", String(this.mathBtn.hasClass("is-active")));
 		for (const [tool, b] of this.toolBtns) {
-			b.toggleClass("is-active", s.paperInput === "ink" && !s.verticalSpace && tool === s.tool);
-			b.toggleClass("is-open", tool === this.popoverKind);
+			const active = s.paperInput === "ink" && !s.verticalSpace && tool === s.tool && !shaping && !s.mathMode;
+			b.toggleClass("is-active", active);
+			b.setAttribute("aria-pressed", String(active));
+			b.toggleClass("is-open", this.popoverAnchor() === b);
 		}
 		this.applyOrientation(this.drag?.edge ?? s.toolbarEdge);
 		this.renderOptions(s);
-		this.renderBarFavorites(s);
 		this.refreshHistory();
 		if (this.popover && this.popoverKind && this.activeSliderId === null && !this.colorInputFocused) {
 			this.renderPopover(this.popover, this.popoverKind);
@@ -568,11 +534,36 @@ export class InkToolbar {
 		});
 	}
 
-	/** Never longer than the leaf along the bar's axis: the options area shrinks and scrolls. */
+	/** Keep More reachable. Only the swatches scroll, except in extremely small splits. */
 	private applyMaxSize(size: Size): void {
 		const vertical = this.shownOrientation === "vertical";
-		this.el.style.maxWidth = vertical ? "" : `${Math.max(0, size.w - 16)}px`;
-		this.el.style.maxHeight = vertical ? `${Math.max(0, size.h - 16)}px` : "";
+		const length = Math.max(0, (vertical ? size.h : size.w) - 24);
+		this.el.toggleClass("is-tiny", length < 316);
+		this.el.style.maxWidth = vertical ? "" : `${length}px`;
+		this.el.style.maxHeight = vertical ? `${length}px` : "";
+		// Budgets include the grip, dividers and touch targets. Desktop uses smaller buttons.
+		const desktop = this.host.showMouseToggle;
+		const compact = this.host.getSettings().toolbarCollapsed || length < (desktop ? 540 : 564);
+		const narrow = length < (desktop ? 410 : 420);
+		const hideColors = length < (desktop ? 640 : 680);
+		if (compact === this.compact && narrow === this.narrow && hideColors === this.hideColors) return;
+		const previous = this.popoverAnchor();
+		this.compact = compact;
+		this.narrow = narrow;
+		this.hideColors = hideColors;
+		this.el.toggleClass("is-compact", compact);
+		this.el.toggleClass("is-narrow", narrow);
+		this.el.toggleClass("no-strip", hideColors);
+		if (this.popover && this.popoverKind) {
+			const next = this.popoverAnchor();
+			if (previous !== next) {
+				previous?.removeClass("is-open");
+				previous?.setAttribute("aria-expanded", "false");
+				next?.addClass("is-open");
+				next?.setAttribute("aria-expanded", "true");
+			}
+			this.renderPopover(this.popover, this.popoverKind);
+		}
 	}
 
 	/** Position the toolbar from the stored per-device position (clamped). */
@@ -728,76 +719,34 @@ export class InkToolbar {
 	// Tool options (fixed-size area)
 	// -------------------------------------------------------------------------------------------
 
-	private renderBarFavorites(s: PencilSettings): void {
-		const key = s.penFavorites.map((f) => `${f.id}:${f.feel}:${f.color}:${f.width}`).join("|");
-		if (key !== this.favKey) {
-			this.favKey = key;
-			this.favGroup.empty();
-			this.favSlotBtns.length = 0;
-			for (let i = 0; i < s.penFavorites.length; i++) {
-				const fav = s.penFavorites[i];
-				const idx = i;
-				const btn = this.button(this.favGroup, null, `${fav.label} (${fav.width} px · tap again for color & options)`, () => {
-					const cur = this.host.getSettings();
-					const slot = cur.penFavorites[idx];
-					if (!slot) return;
-					const curW = cur.penWidths[cur.penPreset];
-					const isPenNow = cur.paperInput === "ink" && !cur.verticalSpace && cur.tool === "pen" && !cur.mathMode && cur.penShape === "freehand";
-					const isSelected =
-						isPenNow &&
-						cur.penFeel === slot.feel &&
-						cur.penColor.toLowerCase() === slot.color.toLowerCase() &&
-						Math.abs(curW - slot.width) < 0.05;
-					if (isSelected) {
-						if (this.popoverKind === "favorite" && this.editingFavIndex === idx) {
-							this.closePopover();
-						} else {
-							this.closePopover();
-							this.editingFavIndex = idx;
-							this.togglePopover("favorite", this.favSlotBtns[idx] ?? btn);
-						}
-						return;
-					}
+	private renderFavorites(el: HTMLElement, s: PencilSettings): void {
+		this.subtitle(el, "Saved pens");
+		const group = el.createDiv({ cls: "pl-favorites" });
+		s.penFavorites.forEach((fav, index) => {
+			const selected = s.penFeel === fav.feel && s.penColor.toLowerCase() === fav.color.toLowerCase()
+				&& Math.abs(s.penWidths[s.penPreset] - fav.width) < 0.05;
+			const icon = PEN_FEEL_SPRITES.find((item) => item.feel === fav.feel)?.icon ?? "pen";
+			const btn = this.button(group, null, `${fav.label} (${fav.width} px · tap again to edit)`, () => {
+				if (selected) {
 					this.closePopover();
-					this.host.updateSettings({
-						tool: "pen",
-						mathMode: false,
-						penShape: "freehand",
-						paperInput: "ink",
-						verticalSpace: false,
-						penFeel: slot.feel,
-						penColor: slot.color,
-						penWidths: { ...cur.penWidths, [cur.penPreset]: slot.width },
-					});
+					this.editingFavIndex = index;
+					this.togglePopover("favorite", this.toolBtns.get("pen")!);
+					return;
+				}
+				this.host.updateSettings({
+					penFeel: fav.feel, penColor: fav.color,
+					penWidths: { ...s.penWidths, [s.penPreset]: fav.width },
 				});
-				btn.addClass("pl-fav-slot");
-				btn.setAttribute("aria-haspopup", "menu");
-				btn.setAttribute("aria-expanded", "false");
-				const dot = btn.createSpan({ cls: "pl-fav-slot-dot" });
-				const dotPx = Math.max(7, Math.min(17, Math.round(5 + fav.width * 1.4)));
-				dot.style.background = cssColor(fav.color, "pen");
-				dot.style.width = `${dotPx}px`;
-				dot.style.height = `${dotPx}px`;
-				this.favSlotBtns.push(btn);
-			}
-			const addBtn = this.button(this.favGroup, "plus", "Save current pen to favorites", () => this.saveCurrentFavorite());
-			addBtn.addClass("pl-fav-add");
-		}
-		const curW = s.penWidths[s.penPreset];
-		const isPen = s.paperInput === "ink" && !s.verticalSpace && s.tool === "pen" && !s.mathMode && s.penShape === "freehand";
-		for (let i = 0; i < s.penFavorites.length; i++) {
-			const fav = s.penFavorites[i];
-			const active =
-				isPen &&
-				s.penFeel === fav.feel &&
-				s.penColor.toLowerCase() === fav.color.toLowerCase() &&
-				Math.abs(curW - fav.width) < 0.05;
-			const isOpen = this.popoverKind === "favorite" && this.editingFavIndex === i;
-			const slotBtn = this.favSlotBtns[i];
-			slotBtn?.toggleClass("is-active", active);
-			slotBtn?.toggleClass("is-open", isOpen);
-			slotBtn?.setAttribute("aria-expanded", String(isOpen));
-		}
+			});
+			setIcon(btn.createSpan(), icon);
+			btn.addClass("pl-fav-slot");
+			btn.toggleClass("is-active", selected);
+			btn.setAttribute("aria-pressed", String(selected));
+			const sample = btn.createSpan({ cls: "pl-fav-ink" });
+			sample.style.background = cssColor(fav.color, "pen");
+			sample.style.height = `${Math.min(6, Math.max(2, fav.width))}px`;
+		});
+		this.button(group, "plus", "Save current pen to favorites", () => this.saveCurrentFavorite()).addClass("pl-fav-add");
 	}
 
 	private saveCurrentFavorite(): void {
@@ -827,27 +776,12 @@ export class InkToolbar {
 			// Rebuild only when the tool changes, so the color strip keeps its scroll position.
 			this.optionsKind = kind;
 			this.optionsEl.empty();
-			this.variantBtns.clear();
 			this.colorSlotBtns = [];
 			this.stripWrap = null;
 			this.strip = null;
 			this.caption = null;
-			if (kind === "pen") {
-				this.buildVariants(PRESETS, (k) => this.host.updateSettings({ penPreset: k }), (k, path) => {
-					path.setAttribute("stroke-width", String(SAMPLE_WIDTH[k]));
-					if (k === "dashed") {
-						path.setAttribute("stroke-dasharray", "3.2 2.6");
-						path.setAttribute("stroke-linecap", "butt");
-					}
-				});
-				this.buildStrip("pen", s.penPalette.length);
-			} else if (kind === "highlighter") {
-				this.buildVariants(HL_WIDTHS, (k) => this.host.updateSettings({ highlighterWidth: k }), (k, path) => {
-					path.setAttribute("stroke-width", String(HL_SAMPLE_WIDTH[k]));
-					path.setAttribute("stroke-linecap", "butt");
-					path.addClass("is-highlighter");
-				});
-				this.buildStrip("highlighter", s.highlighterPalette.length);
+			if (kind === "pen" || kind === "highlighter") {
+				this.buildStrip(kind, kind === "pen" ? s.penPalette.length : s.highlighterPalette.length);
 			} else if (kind === "verticalSpace") {
 				this.caption = this.optionsEl.createDiv({ cls: "pl-caption" });
 				onTap(this.caption, () => this.host.updateSettings({ verticalSpace: false }));
@@ -857,10 +791,27 @@ export class InkToolbar {
 				onTap(this.caption, () => this.togglePopover(kind, this.toolBtns.get(kind)!));
 			}
 			this.updateOptions(s);
-			this.revealActiveColor();
 			return;
 		}
 		this.updateOptions(s);
+	}
+
+	private renderVariants(el: HTMLElement, kind: "pen" | "highlighter"): void {
+		if (kind === "pen") {
+			this.buildVariants(el, PRESETS, (k) => this.host.updateSettings({ penPreset: k }), (k, path) => {
+				path.setAttribute("stroke-width", String(SAMPLE_WIDTH[k]));
+				if (k === "dashed") {
+					path.setAttribute("stroke-dasharray", "3.2 2.6");
+					path.setAttribute("stroke-linecap", "butt");
+				}
+			});
+		} else if (kind === "highlighter") {
+			this.buildVariants(el, HL_WIDTHS, (k) => this.host.updateSettings({ highlighterWidth: k }), (k, path) => {
+				path.setAttribute("stroke-width", String(HL_SAMPLE_WIDTH[k]));
+				path.setAttribute("stroke-linecap", "butt");
+				path.addClass("is-highlighter");
+			});
+		}
 	}
 
 	private activeColorIndex(tool: "pen" | "highlighter", palette: readonly string[], current: string): number {
@@ -896,29 +847,16 @@ export class InkToolbar {
 		if (kind !== "pen" && kind !== "highlighter") return;
 		const pen = kind === "pen";
 		const tool: "pen" | "highlighter" = pen ? "pen" : "highlighter";
-		const variant = pen ? s.penPreset : s.highlighterWidth;
-		const color = cssColor(pen ? s.penColor : s.highlighterColor);
-		for (const [k, { btn, sample }] of this.variantBtns) {
-			btn.toggleClass("is-active", k === variant);
-			sample.style.stroke = color;
-			if (pen) {
-				const w = s.penWidths[k as PenPreset];
-				const base = PRESETS.find((p) => p.key === k)?.label ?? "Pen";
-				const tip = `${base} (${w} px)`;
-				if (btn.getAttribute("aria-label") !== tip) {
-					btn.setAttribute("aria-label", tip);
-					setTooltip(btn, tip, { placement: "top" });
-				}
-			}
-		}
 		const palette = pen ? s.penPalette : s.highlighterPalette;
 		const current = pen ? s.penColor : s.highlighterColor;
 		const activeIdx = this.activeColorIndex(tool, palette, current);
+		const changed = activeIdx >= 0 && !this.colorSlotBtns[activeIdx]?.btn.hasClass("is-active");
 		for (let i = 0; i < this.colorSlotBtns.length; i++) {
 			const slot = this.colorSlotBtns[i];
 			const value = palette[i] ?? current;
-			const isOpen = this.popoverKind === "color" && this.editingColorTool === tool && this.editingColorSlot === i;
+			const isOpen = this.popoverKind === "color" && this.editingColorTool === tool && this.editingColorSlot === i && !this.hideColors && !s.toolbarCollapsed;
 			slot.btn.toggleClass("is-active", i === activeIdx);
+			slot.btn.setAttribute("aria-pressed", String(i === activeIdx));
 			slot.btn.toggleClass("is-open", isOpen);
 			slot.btn.setAttribute("aria-expanded", String(isOpen));
 			if (slot.value !== value) {
@@ -929,14 +867,18 @@ export class InkToolbar {
 				setTooltip(slot.btn, tip, { placement: "top" });
 			}
 		}
+		if (changed) this.revealActiveColor();
 	}
 
 	private buildVariants<K extends string>(
+		el: HTMLElement,
 		items: { key: K; label: string }[],
 		select: (k: K) => void,
 		style: (k: K, path: SVGPathElement) => void,
 	): void {
-		const group = this.optionsEl.createDiv({ cls: "pl-group pl-variants" });
+		const group = el.createDiv({ cls: "pl-variants" });
+		const current = this.host.getSettings();
+		const pen = current.tool === "pen";
 		for (const it of items) {
 			const btn = this.button(group, null, it.label, () => {
 				const s = this.host.getSettings();
@@ -948,7 +890,6 @@ export class InkToolbar {
 					else this.openColorPopover(tool, index);
 					return;
 				}
-				this.closePopover();
 				select(it.key);
 			});
 			btn.addClass("pl-variant");
@@ -963,7 +904,11 @@ export class InkToolbar {
 			style(it.key, path);
 			svg.appendChild(path);
 			btn.appendChild(svg);
-			this.variantBtns.set(it.key, { btn, sample: path });
+			const selected = it.key === (pen ? current.penPreset : current.highlighterWidth);
+			btn.toggleClass("is-active", selected);
+			btn.setAttribute("aria-pressed", String(selected));
+			path.style.stroke = cssColor(pen ? current.penColor : current.highlighterColor);
+			btn.createSpan({ text: it.label.split(" ")[0] });
 		}
 	}
 
@@ -972,7 +917,7 @@ export class InkToolbar {
 		const prevBtn = this.button(wrap, "chevron-left", "Scroll colors back", () => this.scrollStrip(-1));
 		prevBtn.addClasses(["pl-strip-nav", "pl-strip-prev"]);
 		const strip = wrap.createDiv({ cls: "pl-strip" });
-		const vertical = () => this.shownOrientation === "vertical";
+		const vertical = () => this.shownOrientation === "vertical" && this.optionsEl.parentElement === this.barEl;
 		// Desktop convenience: the wheel scrolls the strip along its axis.
 		strip.addEventListener(
 			"wheel",
@@ -1054,7 +999,7 @@ export class InkToolbar {
 		this.editingColorTool = tool;
 		this.editingColorSlot = index;
 		const s = this.host.getSettings();
-		const anchor = (!s.toolbarCollapsed ? this.colorSlotBtns[index]?.btn : null) ?? this.toolBtns.get(s.tool) ?? this.moreBtn;
+		const anchor = (!s.toolbarCollapsed && !this.hideColors ? this.colorSlotBtns[index]?.btn : null) ?? this.toolBtns.get(s.tool) ?? this.moreBtn;
 		this.togglePopover("color", anchor);
 	}
 
@@ -1091,7 +1036,7 @@ export class InkToolbar {
 	private updateStripScroll(): void {
 		const strip = this.strip;
 		const wrap = this.stripWrap;
-		if (!strip || !wrap) return;
+		if (!strip || !wrap || this.optionsEl.parentElement !== this.barEl) return;
 		const isVert = this.shownOrientation === "vertical";
 		const { canPrev, canNext } = stripScrollState(
 			isVert ? strip.scrollTop : strip.scrollLeft,
@@ -1107,7 +1052,7 @@ export class InkToolbar {
 	/** Scroll the strip (not the page) so the selected color is visible. */
 	private revealActiveColor(): void {
 		const strip = this.strip;
-		if (!strip) return;
+		if (!strip || this.optionsEl.parentElement !== this.barEl) return;
 		const active = this.colorSlotBtns.find((s) => s.btn.hasClass("is-active"))?.btn;
 		if (!active) return;
 		if (this.shownOrientation === "vertical") {
@@ -1138,7 +1083,7 @@ export class InkToolbar {
 		this.popoverKind = kind;
 		el.dataset.anchor = kind;
 		this.renderPopover(el, kind);
-		this.placePopoverEl(el);
+		anchor = this.popoverAnchor() ?? anchor;
 		anchor.addClass("is-open");
 		anchor.setAttribute("aria-expanded", "true");
 		this.el.ownerDocument.addEventListener("pointerdown", this.onOutside, true);
@@ -1157,20 +1102,15 @@ export class InkToolbar {
 		if (!k) return null;
 		if (k === "select") return this.selectBtn; // [Stage F]
 		if (k === "snap") return this.grip; // [Stage M]
+		if (this.compact && (k === "ruler" || k === "geometry")) return this.moreBtn;
 		if (k === "ruler") return this.rulerBtn;
 		if (k === "geometry") return this.geometryBtn;
 		if (k === "palette") return this.toolBtns.get(this.host.getSettings().tool) ?? this.moreBtn;
-		if (k === "favorite") {
-			const s = this.host.getSettings();
-			if (this.editingFavIndex !== null && !s.toolbarCollapsed && this.favSlotBtns[this.editingFavIndex]) {
-				return this.favSlotBtns[this.editingFavIndex];
-			}
-			return this.toolBtns.get("pen") ?? this.moreBtn;
-		}
+		if (k === "favorite") return this.toolBtns.get("pen") ?? this.moreBtn;
 		if (k === "color") {
 			const s = this.host.getSettings();
 			const slotBtn =
-				this.editingColorSlot !== null && !s.toolbarCollapsed ? this.colorSlotBtns[this.editingColorSlot]?.btn : null;
+				this.editingColorSlot !== null && !s.toolbarCollapsed && !this.hideColors ? this.colorSlotBtns[this.editingColorSlot]?.btn : null;
 			return slotBtn ?? this.toolBtns.get(s.tool) ?? this.moreBtn;
 		}
 		return k === "more" ? this.moreBtn : (this.toolBtns.get(k) ?? null);
@@ -1181,11 +1121,14 @@ export class InkToolbar {
 		const anchor = this.popoverAnchor();
 		if (!anchor) return;
 		const { top: areaTop, size } = this.area();
-		el.style.maxHeight = `${Math.max(120, size.h - 16)}px`;
 		const leafRect = this.leafEl.getBoundingClientRect();
 		const rel = (r: DOMRect): Rect => ({ left: r.left - leafRect.left, top: r.top - leafRect.top - areaTop, w: r.width, h: r.height });
 		const bar = rel(this.el.getBoundingClientRect());
 		const side = popoverSide(this.shownOrientation ?? "horizontal", bar, size);
+		const roomH = side === "above" ? bar.top : side === "below" ? size.h - bar.top - bar.h : size.h;
+		const roomW = side === "left" ? bar.left : side === "right" ? size.w - bar.left - bar.w : size.w;
+		el.style.maxHeight = `${Math.max(0, roomH - 16)}px`;
+		el.style.maxWidth = `${Math.max(0, roomW - 16)}px`;
 		const p = placePopover(side, bar, rel(anchor.getBoundingClientRect()), { w: el.offsetWidth, h: el.offsetHeight }, size);
 		el.dataset.side = side;
 		// The popover lives inside the toolbar element: convert to its coordinates.
@@ -1198,12 +1141,16 @@ export class InkToolbar {
 		this.colorInputFocused = false;
 		if (!this.popover) return;
 		this.returnOptions();
+		this.restoreGroups();
 		const anchor = this.popoverAnchor();
 		anchor?.removeClass("is-open");
 		anchor?.setAttribute("aria-expanded", "false");
 		this.popover.remove();
 		this.popover = null;
 		this.popoverKind = null;
+		this.section = "Page";
+		this.exportChoice = {};
+		this.advancedPen = false;
 		this.editingFavIndex = null;
 		this.editingColorSlot = null;
 		this.editingColorTool = null;
@@ -1220,13 +1167,11 @@ export class InkToolbar {
 	};
 
 	/**
-	 * [Stage M] Collapsed bar: the pen / highlighter popover hosts the bar's own options area
-	 * (presets or widths + color swatches) above its settings — the same live element, moved, so the
-	 * swatches render exactly as on the expanded bar. It goes back to the bar when the popover closes.
+	 * Reparent the existing swatches so each color has one control across all layouts.
 	 */
 	private hostsOptions(kind: PopoverKind): boolean {
 		const s = this.host.getSettings();
-		return s.toolbarCollapsed && !this.host.isSlim() && !s.verticalSpace && (kind === "pen" || kind === "highlighter") && kind === s.tool;
+		return (s.toolbarCollapsed || this.hideColors) && !this.host.isSlim() && !s.verticalSpace && (kind === "pen" || kind === "highlighter") && kind === s.tool;
 	}
 
 	private returnOptions(): void {
@@ -1235,12 +1180,87 @@ export class InkToolbar {
 		this.optionsEndSep.before(this.optionsEl);
 	}
 
+	private restoreGroups(): void {
+		if (this.history.parentElement !== this.barEl) this.grip.after(this.history);
+		if (this.extras.parentElement !== this.barEl) this.tools.after(this.extras);
+	}
+
+	private renderMore(el: HTMLElement, s: PencilSettings): void {
+		const set = (patch: Partial<PencilSettings>) => this.host.updateSettings(patch);
+		const redraw = () => this.renderPopover(el, "more");
+		const slim = this.host.isSlim();
+		this.restoreGroups();
+		if (this.narrow || (this.compact && !slim)) {
+			const shortcuts = el.createDiv({ cls: "pl-shortcuts" });
+			if (this.narrow) shortcuts.appendChild(this.history);
+			if (!slim) shortcuts.appendChild(this.extras);
+		}
+		const tabs = el.createDiv({ cls: "pl-sections" });
+		this.segmented(tabs, (["Page", "Tools", "PDF"] as const).map((section) => ({
+			label: section,
+			active: this.section === section,
+			run: () => {
+				this.section = section;
+				el.scrollTop = 0;
+				redraw();
+			},
+		})));
+		if (this.section === "Tools") {
+			this.menuItem(el, "sparkles", "Ask Gemini", false, () => this.host.openAssistantForView(this.view));
+			if (!slim || s.toolbarCollapsed) {
+				this.menuItem(el, s.inkVisible ? "eye-off" : "eye", s.inkVisible ? "Hide ink" : "Show ink", false, () =>
+					set({ inkVisible: !s.inkVisible }),
+				);
+			}
+			if (this.host.showMouseToggle && !slim && (this.narrow || s.toolbarCollapsed)) {
+				this.menuItem(el, "mouse-pointer-2", "Mouse draws", s.mouseDraws, () => set({ mouseDraws: !s.mouseDraws }));
+			}
+			this.toggle(el, "Handwriting", s.paperInput === "ink", () =>
+				set({ paperInput: s.paperInput === "ink" ? "off" : "ink", verticalSpace: false }),
+			);
+			if (s.toolbarPos || s.toolbarEdge !== "bottom") {
+				this.menuItem(el, "move-down", "Reset toolbar position", false, () => set({ toolbarPos: null, toolbarEdge: "bottom" }));
+			}
+			return;
+		}
+		if (this.section === "PDF") {
+			if (this.host.canExportPdf(this.view)) {
+				const style = this.exportChoice.style ?? s.defaultExportStyle;
+				const include = this.exportChoice.include ?? s.includeInkInPdf;
+				this.segmented(el, EXPORT_STYLES.map((value) => ({
+					label: value === "document" ? "Document" : "Themed",
+					active: value === style,
+					run: () => { this.exportChoice.style = value; redraw(); },
+				})), "Style for this export");
+				this.toggle(el, "Include ink", include, () => { this.exportChoice.include = !include; redraw(); });
+				this.menuItem(el, "file-down", "Export PDF", false, () => this.host.exportPdf(this.view, { style, include })).addClass("pl-primary");
+			} else {
+				this.toggle(el, "Include ink by default", s.includeInkInPdf, () => set({ includeInkInPdf: !s.includeInkInPdf }));
+			}
+			return;
+		}
+		this.segmented(el, [
+			{ label: "−", active: false, run: () => this.host.zoomOut(this.view) },
+			{ label: formatZoomPercent(this.host.getZoom(this.view)), active: Math.abs(this.host.getZoom(this.view) - 1) < 0.01, run: () => this.host.resetZoom(this.view) },
+			...(this.host.fitPage ? [{ label: "Fit", active: false, run: () => this.host.fitPage!(this.view) }] : []),
+			{ label: "+", active: false, run: () => this.host.zoomIn(this.view) },
+		], "Zoom");
+		const guides = el.createDiv({ cls: "pl-page-sizes" });
+		this.segmented(guides, PAGE_GUIDE_FORMATS.map((f) => ({
+			label: PAGE_GUIDE_LABELS[f], active: s.pageGuide === f, run: () => set({ pageGuide: f }),
+		})), "Page guides", true);
+		const paper = el.createDiv({ cls: "pl-paper-choices" });
+		this.segmented(paper, PAPER_TEMPLATES.map((tpl) => ({
+			label: PAPER_TEMPLATE_LABELS[tpl], active: s.paperTemplate === tpl, run: () => set({ paperTemplate: tpl }),
+		})), "Paper");
+		this.menuItem(el, "file-plus-2", "Add blank page space", false, () => this.host.addBlankPage(this.view));
+		this.menuItem(el, "unfold-vertical", "Adjust vertical space", s.verticalSpace, () => set({ verticalSpace: !s.verticalSpace }));
+	}
+
 	private renderPopover(el: HTMLElement, kind: PopoverKind): void {
 		const prevScrollTop = el.scrollTop || 0;
 		const hosted = this.hostsOptions(kind);
 		if (!hosted) this.returnOptions();
-		const strip = this.strip;
-		const scroll = strip ? { left: strip.scrollLeft, top: strip.scrollTop } : null;
 		el.empty();
 		el.toggleClass("has-options", hosted);
 		const s = this.host.getSettings();
@@ -1259,71 +1279,7 @@ export class InkToolbar {
 				}
 				break;
 			case "more":
-				this.menuItem(el, "sparkles", "Ask Gemini AI assistant", false, () => this.host.openAssistantForView(this.view));
-				this.menuItem(el, "file-plus-2", "Add blank page space", false, () => this.host.addBlankPage(this.view));
-				this.menuItem(el, s.inkVisible ? "eye-off" : "eye", s.inkVisible ? "Hide ink" : "Show ink", false, () =>
-					set({ inkVisible: !s.inkVisible }),
-				);
-				if (this.host.showMouseToggle) {
-					this.menuItem(el, "mouse-pointer-2", "Mouse draws", s.mouseDraws, () => set({ mouseDraws: !s.mouseDraws }));
-				}
-				this.menuItem(el, "unfold-vertical", "Adjust vertical space", s.verticalSpace, () =>
-					set({ verticalSpace: !s.verticalSpace }),
-				);
-				el.createDiv({ cls: "pl-pop-divider" });
-				// [Stage D]
-				this.menuItem(el, "file-down", "Include ink in PDF export", s.includeInkInPdf, () => set({ includeInkInPdf: !s.includeInkInPdf }));
-				// [Stage H] one-shot exports: the toggle above stays the default for Obsidian's own export.
-				if (this.host.canExportPdf(this.view)) {
-					this.menuItem(el, "file-pen-line", "Export PDF with ink", false, () => this.host.exportPdf(this.view, { include: true }));
-					this.menuItem(el, "file-text", "Export PDF without ink", false, () => this.host.exportPdf(this.view, { include: false }));
-					// The style that isn't the default, for this one export (ink per the toggle above).
-					const other = otherStyle(s.defaultExportStyle);
-					this.menuItem(el, other === "document" ? "file-type" : "palette", styleExportLabel(other), false, () =>
-						this.host.exportPdf(this.view, { style: other }),
-					);
-				}
-				if (s.toolbarPos || s.toolbarEdge !== "bottom") {
-					this.menuItem(el, "move-down", "Move toolbar to bottom center", false, () =>
-						set({ toolbarPos: null, toolbarEdge: "bottom" }),
-					);
-				}
-				el.createDiv({ cls: "pl-pop-divider" });
-				this.subtitle(el, "Zoom (or 2-finger pinch)");
-				this.segmented(el, [
-					{ label: "−", active: false, run: () => this.host.zoomOut(this.view) },
-					{ label: formatZoomPercent(this.host.getZoom(this.view)), active: Math.abs(this.host.getZoom(this.view) - 1) < 0.01, run: () => this.host.resetZoom(this.view) },
-					...(this.host.fitPage ? [{ label: "Fit", active: false, run: () => this.host.fitPage!(this.view) }] : []),
-					{ label: "+", active: false, run: () => this.host.zoomIn(this.view) },
-				]);
-				this.subtitle(el, "Page boundary guides");
-				this.segmented(
-					el,
-					(["off", "A4", "A4-landscape"] as PageGuideFormat[]).map((f) => ({
-						label: PAGE_GUIDE_LABELS[f],
-						active: s.pageGuide === f,
-						run: () => set({ pageGuide: f }),
-					})),
-				);
-				this.segmented(
-					el,
-					(["A3", "A3-landscape", "Letter"] as PageGuideFormat[]).map((f) => ({
-						label: PAGE_GUIDE_LABELS[f],
-						active: s.pageGuide === f,
-						run: () => set({ pageGuide: f }),
-					})),
-				);
-				this.subtitle(el, "Paper template");
-				this.segmented(
-					el,
-					PAPER_TEMPLATES.map((tpl: PaperTemplate) => ({
-						label: PAPER_TEMPLATE_LABELS[tpl],
-						active: s.paperTemplate === tpl,
-						run: () => set({ paperTemplate: tpl }),
-					})),
-					undefined,
-					true,
-				);
+				this.renderMore(el, s);
 				break;
 			case "ruler":
 				this.title(el, "Ruler & drawing guides");
@@ -1454,32 +1410,31 @@ export class InkToolbar {
 						row.length === 4,
 					);
 				}
-				el.createDiv({ cls: "pl-pop-divider" });
-				this.menuItem(el, "unfold-vertical", "Adjust vertical space", s.verticalSpace, () =>
-					set({ verticalSpace: !s.verticalSpace }),
-				);
 				break;
 			case "pen":
 				this.title(el, "Pen");
+				this.renderVariants(el, "pen");
 				this.renderWidthSlider(el, {
-					label: `Stroke width (${s.penPreset})`,
+					label: "Stroke width",
 					width: s.penWidths[s.penPreset],
 					color: s.penColor,
 					dashed: s.penPreset === "dashed",
 					onCommit: (v) => set({ penWidths: { ...this.host.getSettings().penWidths, [s.penPreset]: v } }),
 				});
 				this.renderPenFeel(el, s);
-				if (!hosted) {
-					this.renderPaletteSwatches(el, "pen", s.penPalette, s.penColor);
-				}
+				this.renderFavorites(el, s);
+				this.disclosure(el, "Stroke settings", this.advancedPen, () => {
+					this.advancedPen = !this.advancedPen;
+					this.renderPopover(el, kind);
+				});
+				if (!this.advancedPen) break;
 				this.toggle(el, "Tilt shading", s.tiltShading, () => set({ tiltShading: !s.tiltShading }));
 				this.segmented(
 					el,
 					SMOOTHING_LEVELS.map((l) => ({ label: SMOOTHING_LABELS[l], active: s.smoothing === l, run: () => set({ smoothing: l }) })),
 					"Smoothing",
-					true,
 				);
-				this.toggle(el, "Snap to shape (draw and hold)", s.shapeSnap, () => set({ shapeSnap: !s.shapeSnap }));
+				this.toggle(el, "Snap to shape", s.shapeSnap, () => set({ shapeSnap: !s.shapeSnap }));
 				if (s.shapeSnap) {
 					this.segmented(
 						el,
@@ -1494,21 +1449,9 @@ export class InkToolbar {
 				break;
 			case "highlighter":
 				this.title(el, "Highlighter");
+				this.renderVariants(el, "highlighter");
 				this.toggle(el, "Snap to text", s.highlighterSnapText, () => set({ highlighterSnapText: !s.highlighterSnapText }));
 				this.toggle(el, "Straight line", s.highlighterStraight, () => set({ highlighterStraight: !s.highlighterStraight }));
-				if (!hosted) {
-					// Hosted: the width buttons & strip are already at the top of the popover.
-					this.segmented(
-						el,
-						HL_WIDTHS.map((w) => ({
-							label: w.key === "normal" ? "Normal" : "Wide",
-							active: s.highlighterWidth === w.key,
-							run: () => set({ highlighterWidth: w.key }),
-						})),
-						"Width",
-					);
-					this.renderPaletteSwatches(el, "highlighter", s.highlighterPalette, s.highlighterColor);
-				}
 				break;
 			case "favorite": {
 				const idx = this.editingFavIndex;
@@ -1530,21 +1473,7 @@ export class InkToolbar {
 						updateFav({ width: v }, { penWidths: { ...cur.penWidths, [cur.penPreset]: v } });
 					},
 				});
-				this.segmented(
-					el,
-					[
-						{ label: "Ballpoint", active: fav.feel === "ball", run: () => updateFav({ feel: "ball", label: FEEL_LABELS.ball }, { penFeel: "ball" }) },
-						{ label: "Fountain", active: fav.feel === "notes", run: () => updateFav({ feel: "notes", label: FEEL_LABELS.notes }, { penFeel: "notes" }) },
-						{ label: "Pencil", active: fav.feel === "pencil", run: () => updateFav({ feel: "pencil", label: FEEL_LABELS.pencil }, { penFeel: "pencil" }) },
-						{
-							label: "Calligraphy",
-							active: fav.feel === "calligraphy",
-							run: () => updateFav({ feel: "calligraphy", label: FEEL_LABELS.calligraphy }, { penFeel: "calligraphy" }),
-						},
-					],
-					"Pen feel",
-					true,
-				);
+				this.renderPenFeel(el, { penFeel: fav.feel }, (feel) => updateFav({ feel, label: FEEL_LABELS[feel] }, { penFeel: feel }));
 				this.subtitle(el, "Color");
 				this.renderColorGrid(el, EXTENDED_PEN_COLORS, fav.color, "pen", (c) => {
 					this.closePopover();
@@ -1631,18 +1560,21 @@ export class InkToolbar {
 			}
 		}
 		if (hosted) {
-			// Right below the title: presets/widths + colors first, as on the expanded bar.
+			// Show the strip first when it's unavailable on the bar.
 			this.optionsEl.addClass("is-hosted");
 			const title = el.querySelector(":scope > .pl-pop-title");
 			if (title) title.after(this.optionsEl);
 			else el.prepend(this.optionsEl);
-			if (strip && scroll && this.strip === strip) {
-				strip.scrollLeft = scroll.left;
-				strip.scrollTop = scroll.top;
-			}
 		}
 		if (prevScrollTop > 0) el.scrollTop = prevScrollTop;
 		if (this.popover === el) this.placePopoverEl(el);
+	}
+
+	private disclosure(el: HTMLElement, label: string, open: boolean, run: () => void): void {
+		const row = el.createDiv({ cls: "pl-disclosure", attr: { role: "button", "aria-expanded": String(open) } });
+		row.createSpan({ text: label });
+		setIcon(row.createSpan(), open ? "chevron-up" : "chevron-down");
+		onTap(row, run);
 	}
 
 	private title(parent: HTMLElement, text: string): void {
@@ -1806,11 +1738,11 @@ export class InkToolbar {
 	): void {
 		const doc = parent.ownerDocument;
 		const row = parent.createDiv({ cls: "pl-pop-row" });
-		const head = row.createDiv({ cls: "pl-pop-label-row" });
+		const head = row.createDiv({ cls: "pl-custom-color-row" });
 		head.createSpan({ cls: "pl-pop-label", text: "Custom color" });
 		const hexText = head.createSpan({ cls: "pl-width-val", text: current === "ink" ? "Theme" : current.toUpperCase() });
 		if ("createElement" in doc) {
-			const wrap = row.createDiv({ cls: "pl-custom-color-row" });
+			const wrap = head;
 			const input = doc.createElement("input");
 			input.type = "color";
 			input.className = "pl-custom-color-input";
@@ -1833,7 +1765,6 @@ export class InkToolbar {
 			input.addEventListener("input", onPick);
 			input.addEventListener("change", onPick);
 			wrap.appendChild(input);
-			wrap.createSpan({ cls: "pl-custom-color-hint", text: "Custom hex color" });
 		}
 	}
 
@@ -1863,14 +1794,14 @@ export class InkToolbar {
 		}
 	}
 
-	private renderPenFeel(parent: HTMLElement, settings: PencilSettings): void {
+	private renderPenFeel(parent: HTMLElement, settings: Pick<PencilSettings, "penFeel">, select = (penFeel: PenFeel) => this.host.updateSettings({ penFeel })): void {
 		const items = PEN_FEEL_SPRITES.map((sprite) => ({
 			label: sprite.label,
 			sprite,
 			active: settings.penFeel === sprite.feel,
-			run: () => this.host.updateSettings({ penFeel: sprite.feel }),
+			run: () => select(sprite.feel),
 		}));
-		this.segmented(parent, items, "Pen feel", true);
+		this.segmented(parent, items, "Pen feel");
 	}
 
 	/** A row of mutually exclusive choices (GoodNotes-style segmented control). */
@@ -1921,7 +1852,7 @@ export class InkToolbar {
 		onTap(row, run);
 	}
 
-	private menuItem(parent: HTMLElement, icon: string, label: string, checked: boolean, run: () => void): void {
+	private menuItem(parent: HTMLElement, icon: string, label: string, checked: boolean, run: () => void): HTMLElement {
 		const item = parent.createDiv({ cls: "pl-menu-item", attr: { role: "menuitem", tabindex: "-1" } });
 		setIcon(item.createSpan({ cls: "pl-menu-icon" }), icon);
 		item.createSpan({ text: label });
@@ -1933,6 +1864,7 @@ export class InkToolbar {
 			this.closePopover();
 			run();
 		});
+		return item;
 	}
 
 	// -------------------------------------------------------------------------------------------
@@ -1942,14 +1874,9 @@ export class InkToolbar {
 	private toolButton(parent: HTMLElement, tool: ActiveTool): void {
 		const b = this.button(parent, TOOL_ICONS[tool], TOOL_LABELS[tool], () => {
 			const s = this.host.getSettings();
-			if (s.verticalSpace) {
+			if (s.verticalSpace || s.paperInput !== "ink") {
 				this.closePopover();
 				this.host.updateSettings({ tool, paperInput: "ink", verticalSpace: false, mathMode: false, penShape: "freehand" });
-				return;
-			}
-			if (s.paperInput && s.paperInput !== "ink") {
-				this.closePopover();
-				this.host.updateSettings({ tool, paperInput: "ink", verticalSpace: false, mathMode: false });
 				return;
 			}
 			if (tool === "pen" && s.tool === "pen" && (s.mathMode || s.penShape !== "freehand")) {

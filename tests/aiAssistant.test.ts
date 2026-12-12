@@ -46,6 +46,11 @@ const { notices, mockRequestUrl, mockPlatform, MockEl } = vi.hoisted(() => {
 			for (const c of cls) this.classList.delete(c);
 		}
 
+		toggleClass(cls: string, on: boolean): void {
+			if (on) this.addClass(cls);
+			else this.removeClass(cls);
+		}
+
 		setText(text: string): void {
 			this.textContent = text;
 		}

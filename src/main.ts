@@ -26,7 +26,6 @@ import { ReadingInk } from "./readingView"; // Stage D
 import { InkKeys } from "./inkKeys"; // [Stage F]
 import { PdfExporter } from "./exportPdf"; // [Stage H]
 import type { ExportChoice, ExportOptions } from "./exportOnce";
-import { styleExportLabel } from "./docStyle";
 import { PAGE_GUIDE_FORMATS, PAGE_GUIDE_LABELS, nextPageGuide } from "./pageGuides";
 import { PAPER_TEMPLATES, PAPER_TEMPLATE_LABELS, nextPaperTemplate } from "./paperTemplate";
 import { PENCIL_GESTURE_ACTIONS, PencilGestureAction, PencilGestureDetail, resolvePencilAction, resolvePencilGesture } from "./pencilGestures";
@@ -453,7 +452,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 
 	/**
 	 * Desktop with "Mouse draws" off and no pen seen on this device: the slim toolbar (Undo, Redo,
-	 * Draw with mouse, AI, Select, Show/Hide ink, ⋯). With a pen (Surface Pen, Wacom, …) the full drawing toolbar shows.
+	 * Text, Draw with mouse, Select, Show/Hide ink, ⋯). With a pen (Surface Pen, Wacom, …) the full drawing toolbar shows.
 	 */
 	isSlim(): boolean {
 		return !Platform.isMobile && !this.settings.mouseDraws && !this.settings.penDevice;
@@ -950,61 +949,79 @@ export class InkPagesSettingTab extends PluginSettingTab {
 
 		return [
 			{
-				name: "Show ink toolbar on this device",
-				desc: "Floating toolbar over the note (drag the grip to move, tap to collapse, hold or right-click to snap). Per-device setting.",
-				control: { type: "toggle", key: "toolbarVisible" },
+				type: "group",
+				heading: "Workspace",
+				items: [
+					{
+						name: "Show ink toolbar on this device",
+						desc: "Drag the grip to move the toolbar. Tap to collapse or hold to dock.",
+						control: { type: "toggle", key: "toolbarVisible" },
+					},
+					{
+						name: "Show ink",
+						control: { type: "toggle", key: "inkVisible" },
+					},
+					{
+						name: "Tap empty space to type (this device)",
+						desc: "In Markdown editing mode, tapping open space inserts temporary padding. On iPad, taps on an Ink Pages note open a text box.",
+						control: { type: "toggle", key: "tapToType" },
+					},
+					{
+						name: "Mouse draws (this device)",
+						desc: "Draw with the primary mouse button. Off: the mouse reads, and the Select tool rearranges ink. Pens always draw; fingers always scroll.",
+						visible: !Platform.isMobile,
+						control: { type: "toggle", key: "mouseDraws" },
+					},
+					{
+						name: "Pen on this device",
+						desc: "Show the full drawing toolbar for a pen even when the mouse doesn't draw. Turns on automatically on first pen contact.",
+						visible: !Platform.isMobile,
+						control: { type: "toggle", key: "penDevice" },
+					},
+				],
 			},
 			{
-				name: "Show ink",
-				control: { type: "toggle", key: "inkVisible" },
+				type: "group",
+				heading: "Paper",
+				items: [
+					{
+						name: "Page boundary guides",
+						desc: "Show page breaks and print margins in the editor.",
+						control: { type: "dropdown", key: "pageGuide", options: pageGuideOptions },
+					},
+					{
+						name: "Paper template (this device)",
+						desc: "Calibrated 5 mm dot/square grid or 7 mm ruled lines inside your sheet bounds.",
+						control: { type: "dropdown", key: "paperTemplate", options: paperTemplateOptions },
+					},
+				],
 			},
 			{
-				name: "Include ink in PDF export (this device)",
-				desc: "Draw ink in Obsidian's \"Export to PDF\". One-off export actions in the toolbar leave this toggle unchanged.",
-				control: { type: "toggle", key: "includeInkInPdf" },
-			},
-			{
-				name: "Page boundary guides",
-				desc: "Shows subtle sheet limits (margins and page breaks) matching PDF export dimensions so drawings stay cleanly on each page.",
-				control: { type: "dropdown", key: "pageGuide", options: pageGuideOptions },
-			},
-			{
-				name: "Paper template (this device)",
-				desc: "Calibrated 5 mm dot/square grid or 7 mm ruled lines inside your sheet bounds.",
-				control: { type: "dropdown", key: "paperTemplate", options: paperTemplateOptions },
-			},
-			{
-				name: "Include paper template in PDF (this device)",
-				desc: "Render the selected dot, grid, or ruled template onto exported PDF pages.",
-				visible: () => this.plugin.getSettings().paperTemplate !== "none",
-				control: { type: "toggle", key: "includePaperInPdf" },
-			},
-			{
-				name: "Tap empty space to type (this device)",
-				desc: "In Markdown editing mode, tapping open space inserts temporary padding. On iPad, taps on an Ink Pages note open a text box.",
-				control: { type: "toggle", key: "tapToType" },
-			},
-			{
-				name: "Default export style",
-				desc: `Themed matches your Obsidian theme. Document uses a plain white word-processor look (12 pt). The ⋯ menu also offers "${styleExportLabel("document")}" / "${styleExportLabel("themed")}" for one export.`,
-				control: { type: "dropdown", key: "defaultExportStyle", options: { themed: "Themed", document: "Document" } },
-			},
-			{
-				name: "Document style font",
-				desc: "Font of the document-style PDF export (12 pt).",
-				control: { type: "dropdown", key: "docExportFont", options: { serif: "Serif (Times New Roman)", sans: "Sans (Calibri)" } },
-			},
-			{
-				name: "Mouse draws (this device)",
-				desc: "Draw with the primary mouse button. Off: the mouse reads, and the Select tool rearranges ink. Pens always draw; fingers always scroll.",
-				visible: !Platform.isMobile,
-				control: { type: "toggle", key: "mouseDraws" },
-			},
-			{
-				name: "Pen on this device",
-				desc: "Show the full drawing toolbar for a pen even when the mouse doesn't draw. Turns on automatically on first pen contact.",
-				visible: !Platform.isMobile,
-				control: { type: "toggle", key: "penDevice" },
+				type: "group",
+				heading: "PDF export",
+				items: [
+					{
+						name: "Include ink in PDF export (this device)",
+						desc: "Draw ink in Obsidian's \"Export to PDF\". One-off export actions in the toolbar leave this toggle unchanged.",
+						control: { type: "toggle", key: "includeInkInPdf" },
+					},
+					{
+						name: "Include paper template in PDF (this device)",
+						desc: "Render the selected dot, grid, or ruled template onto exported PDF pages.",
+						visible: () => this.plugin.getSettings().paperTemplate !== "none",
+						control: { type: "toggle", key: "includePaperInPdf" },
+					},
+					{
+						name: "Default export style",
+						desc: "Themed uses your Obsidian theme. Document uses white paper and 12 pt text. Choose ⋯ → PDF to override this once.",
+						control: { type: "dropdown", key: "defaultExportStyle", options: { themed: "Themed", document: "Document" } },
+					},
+					{
+						name: "Document style font",
+						desc: "Font of the document-style PDF export (12 pt).",
+						control: { type: "dropdown", key: "docExportFont", options: { serif: "Serif (Times New Roman)", sans: "Sans (Calibri)" } },
+					},
+				],
 			},
 			{
 				type: "group",
@@ -1179,13 +1196,8 @@ export class InkPagesSettingTab extends PluginSettingTab {
 			},
 			{
 				type: "group",
-				heading: "Tools (this device)",
+				heading: "Drawing tools",
 				items: [
-					{
-						name: "Toolbar options",
-						desc: "Also in the toolbar: tap the active tool to open its options.",
-						searchable: false,
-					},
 					{
 						name: "Eraser",
 						desc: "Whole stroke, or precise: erase only the part you touch.",
@@ -1270,7 +1282,8 @@ export class InkPagesSettingTab extends PluginSettingTab {
 	display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
-		this.renderDefinitions(containerEl, this.getSettingDefinitions());
+		const panel = containerEl.createDiv({ cls: "pl-settings" });
+		this.renderDefinitions(panel, this.getSettingDefinitions());
 	}
 
 	private renderDefinitions(containerEl: HTMLElement, items: readonly SettingDefinitionItem[]): void {

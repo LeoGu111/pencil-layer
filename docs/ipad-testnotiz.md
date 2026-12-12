@@ -2,9 +2,15 @@
 
 Kopiere diese Datei als eigene Notiz in einen Test-Vault. Der lokale Build besteht aus `main.js`, `manifest.json` und `styles.css`. Erzeuge ihn mit `npm run build` und verwende diese drei Dateien gemeinsam im Plugin-Ordner des Test-Vaults.
 
+## Werkzeugleiste im geteilten Fenster
+
+Tippe auf den aktiven Stift. Wähle unter **Saved pens** einen Stift aus und tippe ihn erneut an, um ihn zu bearbeiten. Verkleinere das Fenster in Split View und drehe das iPad. Prüfe, ob die Farben entweder in der Leiste oder im Stiftmenü erreichbar sind. Verschiebe die Leiste an den linken Rand und prüfe das Menü erneut.
+
+Öffne **⋯** und wechsle zwischen **Page**, **Tools** und **PDF**. Bei wenig Platz findest du Lineal, Formen, Formeln und gegebenenfalls Rückgängig und Wiederholen über den drei Reitern. Schalte unter **Tools** die Handschrift aus und wähle anschließend den Stift. Zeichne einen Strich und scrolle gleich danach mit einem Finger.
+
 ## A4-Blatt anhängen
 
-Wähle A4 und scrolle mit einem Finger bis zum unteren Rand des letzten Blatts. Hebe den Finger an und wische dort noch einmal nach oben. Unter dem bisherigen Blatt soll genau ein neues A4-Blatt erscheinen. Zeichne auf diesem Blatt mit dem Pencil, scrolle sofort mit einem Finger weiter und öffne die Notiz erneut. Prüfe Seitenzahl und Position der Zeichnung.
+Wähle **⋯ → Page → A4** und scrolle mit einem Finger bis zum unteren Rand des letzten Blatts. Hebe den Finger an und wische dort noch einmal nach oben. Unter dem bisherigen Blatt soll genau ein neues A4-Blatt erscheinen. Zeichne auf diesem Blatt mit dem Pencil, scrolle sofort mit einem Finger weiter und öffne die Notiz erneut. Prüfe Seitenzahl und Position der Zeichnung.
 
 ## Rechnung
 
@@ -28,7 +34,7 @@ Dieser Absatz ist lang genug für mehrere Zeilen und hilft dabei, dieselben Wör
 
 Füge unter diesem Abschnitt einen Zeichenbereich für ein einfaches Schaltbild ein. Zeichne oben eine Quelle, in der Mitte einen Widerstand und unten einen Masseanschluss. Verlängere den Zeichenbereich, bis das PDF einen Seitenwechsel enthält. Ergänze auf beiden Seiten des erwarteten Umbruchs je eine beschriftete Markierung.
 
-Vergleiche die gleiche Notiz im Editor, im Lesemodus und in der auf dem iPad erzeugten PDF. Prüfe Reihenfolge, Zuordnung zum Text und sichtbare Teilstücke am Seitenwechsel. Öffne die Notiz anschließend erneut und kontrolliere, ob die gespeicherten Striche wieder erscheinen.
+Wähle unter **⋯ → PDF** den gewünschten Stil und aktiviere **Include ink**. Tippe auf **Export PDF**. Vergleiche die gleiche Notiz im Editor, im Lesemodus und in der auf dem iPad erzeugten PDF. Prüfe Reihenfolge, Zuordnung zum Text und sichtbare Teilstücke am Seitenwechsel. Öffne die Notiz anschließend erneut und kontrolliere, ob die gespeicherten Striche wieder erscheinen.
 
 Halte beim Test Obsidian- und iPadOS-Version, Seiteneinstellungen und die betroffene PDF-Seite fest.
 

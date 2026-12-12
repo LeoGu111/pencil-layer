@@ -294,6 +294,7 @@ function isVisibleInBar(toolbarEl: MockEl, el: MockEl): boolean {
 import { InkToolbar, ToolbarHost } from "../src/toolbar";
 
 interface HarnessOpts {
+	width?: number;
 	isMobile?: boolean;
 	mouseDraws?: boolean;
 	penDevice?: boolean;
@@ -303,6 +304,7 @@ interface HarnessOpts {
 function createHarness(opts: HarnessOpts = {}) {
 	const doc = new MockDoc();
 	const containerEl = new MockEl("div", doc);
+	containerEl.clientWidth = opts.width ?? 900;
 	const isMobile = opts.isMobile ?? false;
 	let settings: PencilSettings = {
 		...DEFAULT_SYNCED,
@@ -430,7 +432,7 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(h.popover()).not.toBeNull();
 	});
 
-	it("keeps the More (⋯) button visible in collapsed slim desktop mode too and toggles Mouse draws from ⋯", () => {
+	it("keeps the More (⋯) button visible in collapsed slim desktop mode too and keeps only one way to start mouse drawing", () => {
 		const h = createHarness({ isMobile: false, mouseDraws: false, penDevice: false, toolbarCollapsed: true });
 		expect(h.el.hasClass("is-collapsed")).toBe(true);
 		expect(h.el.hasClass("is-slim")).toBe(true);
@@ -440,11 +442,9 @@ describe("InkToolbar UX (issue #13)", () => {
 		const pop = h.popover();
 		expect(pop).not.toBeNull();
 		if (!pop) throw new Error("expected more popover");
-		const items = pop.findAll((c) => c.hasClass("pl-menu-item"));
-		const mouseIdx = items.findIndex((c) => c.textContent === "Mouse draws");
-		expect(mouseIdx).toBeGreaterThanOrEqual(0);
-		expect(mouseIdx).toBeLessThan(4);
-		clickEl(items[mouseIdx]);
+		clickEl(pop.findAll(c => c.textContent === "Tools")[0]);
+		expect(pop.findAll(c => c.textContent === "Mouse draws")).toHaveLength(0);
+		clickEl(h.visibleButtons().find(c => c.dataset.tool === "mouse-draw")!);
 		expect(h.getSettings().mouseDraws).toBe(true);
 		expect(h.el.hasClass("is-slim")).toBe(false);
 		expect(isVisibleInBar(h.el, h.moreButton())).toBe(true);
@@ -532,6 +532,55 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(h.getSettings().mathMode).toBe(false);
 	});
 
+	it("moves the same palette and secondary controls into menus in narrow leaves", () => {
+		const h = createHarness({ isMobile: true, width: 390 });
+		const bar = h.el.querySelector(".pl-capsule")!;
+		const strip = bar.querySelector(".pl-strip");
+		const history = bar.querySelector(".pl-history");
+		const extras = bar.querySelector(".pl-extras");
+		clickEl(h.visibleButtons().find(b => b.dataset.tool === "pen")!);
+		expect(h.popover()!.querySelector(".pl-strip")).toBe(strip);
+		expect(bar.querySelector(".pl-strip")).toBeNull();
+		clickEl(h.moreButton());
+		expect(h.popover()!.querySelector(".pl-history")).toBe(history);
+		expect(h.popover()!.querySelector(".pl-extras")).toBe(extras);
+		expect(bar.querySelector(".pl-strip")).toBe(strip);
+		clickEl(extras!.findAll(b => b.dataset.icon === "shapes")[0]);
+		expect(h.popover()!.hasClass("pl-popover-geometry")).toBe(true);
+		expect(bar.querySelector(".pl-history")).toBe(history);
+		expect(bar.querySelector(".pl-extras")).toBe(extras);
+		expect(h.getSettings().toolbarCollapsed).toBe(false);
+	});
+
+	it("keeps the expanded palette out of Pen and reveals stroke settings on demand", () => {
+		const h = createHarness({ isMobile: true });
+		clickEl(h.visibleButtons().find(b => b.dataset.tool === "pen")!);
+		const panel = h.popover()!;
+		expect(panel.querySelector(".pl-color")).toBeNull();
+		expect(panel.findAll(c => c.textContent === "Tilt shading")).toHaveLength(0);
+		clickEl(panel.querySelector(".pl-disclosure")!);
+		expect(panel.findAll(c => c.hasClass("pl-pop-toggle") && c.textContent === "Tilt shading")).toHaveLength(1);
+	});
+
+	it("applies both PDF choices to one export and leaves the defaults intact", () => {
+		const h = createHarness({ isMobile: true });
+		const initial = h.getSettings();
+		clickEl(h.moreButton());
+		const panel = h.popover()!;
+		const tap = (label: string) => clickEl(panel.findAll(c => c.textContent === label)[0]);
+		tap("PDF");
+		tap("Document");
+		tap("Include ink");
+		tap("Tools");
+		tap("PDF");
+		tap("Export PDF");
+		expect(h.actions).toEqual(['export:{"style":"document","include":false}']);
+		expect(h.getSettings()).toEqual(initial);
+		clickEl(h.moreButton());
+		clickEl(h.popover()!.findAll(c => c.textContent === "PDF")[0]);
+		expect(h.popover()!.querySelector(".pl-pop-toggle")!.getAttribute("aria-checked")).toBe("true");
+	});
+
 	it("shows four named pen sprites and selects a feel from its preview", () => {
 		const h = createHarness({ isMobile: true });
 		clickEl(h.visibleButtons().find((button) => button.dataset.tool === "pen")!);
@@ -606,7 +655,7 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(h.getSettings().penWidths.thin).not.toBeCloseTo(widthBeforeDrag, 1);
 
 		// Tapping the already-selected Pen preset opens the color menu directly (no colorwheel button needed).
-		const activePreset = h.visibleButtons().find((b) => b.hasClass("pl-variant") && b.hasClass("is-active"))!;
+		const activePreset = pop!.findAll((b) => b.hasClass("pl-variant") && b.hasClass("is-active"))[0];
 		expect(activePreset).toBeDefined();
 		clickEl(activePreset);
 		const colorPop = h.popover();
@@ -618,15 +667,17 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(h.getSettings().penColor).toBe("#0EA5E9");
 		expect(h.popover()).toBeNull();
 
-		// Favorites live directly in the main toolbar: first tap selects it, second tap (while selected) configures its color!
-		const favSlots = h.visibleButtons().filter((b) => b.hasClass("pl-fav-slot"));
+		// Saved pens belong to the pen menu, separate from the color strip.
+		expect(h.visibleButtons().some(b => b.hasClass("pl-fav-slot"))).toBe(false);
+		clickEl(penBtn);
+		const favSlots = h.popover()!.findAll(b => b.hasClass("pl-fav-slot"));
 		expect(favSlots).toHaveLength(4);
 		clickEl(favSlots[1]); // select 2nd favorite (Fountain, Blue)
 		expect(h.getSettings().penColor).toBe("#03468F");
-		expect(h.popover()).toBeNull();
+		expect(h.popover()?.hasClass("pl-popover-pen")).toBe(true);
 
 		// Tap 2nd favorite again while selected -> opens favorite color/settings popover.
-		clickEl(h.visibleButtons().filter((b) => b.hasClass("pl-fav-slot"))[1]);
+		clickEl(h.popover()!.findAll(b => b.hasClass("pl-fav-slot"))[1]);
 		const favPop = h.popover();
 		expect(favPop).not.toBeNull();
 		expect(favPop!.hasClass("pl-popover-favorite")).toBe(true);
@@ -638,7 +689,8 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(h.popover()).toBeNull();
 
 		// Pinning current pen via + still works.
-		const addFavBtn = h.visibleButtons().find((b) => b.hasClass("pl-fav-add"));
+		clickEl(penBtn);
+		const addFavBtn = h.popover()!.querySelector(".pl-fav-add");
 		expect(addFavBtn).toBeDefined();
 		clickEl(addFavBtn!);
 		expect(h.getSettings().penFavorites.some((f) => f.color === "#10B981")).toBe(true);
@@ -732,22 +784,21 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(colorPop!.hasClass("pl-popover-color")).toBe(true);
 	});
 
-	it("exposes Adjust vertical space in Geometry and More popovers and exits cleanly via caption or tool taps", () => {
+	it("keeps Adjust vertical space only in Page and exits cleanly via caption or tool taps", () => {
 		const h = createHarness({ isMobile: true });
 		const geomBtn = h.visibleButtons().find((b) => b.dataset.icon === "shapes")!;
 		const penBtn = h.visibleButtons().find((b) => b.dataset.tool === "pen")!;
 
-		// Open Geometry popover and toggle Adjust vertical space on
 		clickEl(geomBtn);
-		const geomPop = h.popover();
-		expect(geomPop).not.toBeNull();
-		const vsItem = geomPop!.findAll((el) => el.hasClass("pl-menu-item") && el.textContent === "Adjust vertical space")[0];
-		expect(vsItem).toBeDefined();
+		expect(h.popover()!.findAll(el => el.textContent === "Adjust vertical space")).toHaveLength(0);
+		clickEl(h.moreButton());
+		const vsItem = h.popover()!.findAll(el => el.hasClass("pl-menu-item") && el.textContent === "Adjust vertical space")[0];
 		clickEl(vsItem);
 
 		expect(h.getSettings().verticalSpace).toBe(true);
 		expect(h.el.hasClass("is-vertical-space")).toBe(true);
-		expect(geomBtn.hasClass("is-active")).toBe(true);
+		expect(geomBtn.hasClass("is-active")).toBe(false);
+		expect(h.moreButton().hasClass("is-active")).toBe(true);
 		expect(penBtn.hasClass("is-active")).toBe(false);
 
 		// Options caption lets user tap to exit
@@ -759,7 +810,7 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(h.el.hasClass("is-vertical-space")).toBe(false);
 		expect(penBtn.hasClass("is-active")).toBe(true);
 
-		// Also reachable from ⋯ More popover; tapping Pen exits without opening Pen popover
+		// Tapping Pen also exits without opening Pen options.
 		clickEl(h.moreButton());
 		const morePop = h.popover()!;
 		const moreVs = morePop.findAll((el) => el.hasClass("pl-menu-item") && el.textContent === "Adjust vertical space")[0];

@@ -635,10 +635,12 @@ describe("toolbar popover outside dismissal", () => {
 			}
 			return null;
 		};
-		const toggleItem = findByText(pop!, "Mouse draws");
+		clickTarget(findByText(pop!, "Tools")!, "mouse", 1);
+		expect(leafEl.querySelector(".pl-popover-more")).toBe(pop);
+		const toggleItem = findByText(pop!, "Hide ink");
 		expect(toggleItem).not.toBeNull();
 		clickTarget(toggleItem!.parentElement!, "mouse", 1);
-		expect(getSettings().mouseDraws).toBe(false);
+		expect(getSettings().inkVisible).toBe(false);
 		expect(leafEl.querySelector(".pl-popover")).toBeNull();
 	});
 

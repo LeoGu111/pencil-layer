@@ -235,17 +235,14 @@ export class GeminiAssistantModal extends Modal {
 		contentEl.empty();
 		this.sendBtn = null;
 		this.modalEl.addClass("pl-ai-modal");
-		this.titleEl.setText("Gemini (Google AI Pro)");
+		this.titleEl.setText("Ask Gemini");
 
 		const hasKey = this.host.getApiKey().trim().length > 0;
 
-		// 1. Concise jargon-free subtitle
 		const subtitle = contentEl.createDiv({ cls: "pl-ai-subtitle" });
-		subtitle.setText(
-			Platform.isDesktopApp
-				? "Ask with your Google account in the sidebar — no API key required."
-				: "Copy your question or handwriting and open Gemini side by side — no API key required.",
-		);
+		subtitle.setText(Platform.isDesktopApp
+			? "Copy your question and paste it into the Gemini sidebar."
+			: "Copy your question and paste it into Gemini in Split View.");
 
 		// 2. Attached handwritten selection card (if launched from Lasso)
 		if (this.opts.imageBase64Png) {
@@ -254,7 +251,7 @@ export class GeminiAssistantModal extends Modal {
 				cls: "pl-ai-attachment-img",
 				attr: { src: `data:image/png;base64,${this.opts.imageBase64Png}`, alt: "Selected handwriting" },
 			});
-			att.createSpan({ cls: "pl-ai-attachment-label", text: "Handwritten selection ready to copy or send" });
+			att.createSpan({ cls: "pl-ai-attachment-label", text: "Selected handwriting" });
 		}
 
 		// 3. Quick prompt chips
@@ -276,8 +273,8 @@ export class GeminiAssistantModal extends Modal {
 			attr: {
 				rows: "2",
 				placeholder: this.opts.imageBase64Png
-					? "Ask about selection (e.g. Check my calculation / Convert to LaTeX)..."
-					: "Write a question for your Gemini account...",
+					? "Ask about this selection…"
+					: "Ask about this note…",
 			},
 		});
 		if (this.opts.initialPrompt) this.inputEl.value = this.opts.initialPrompt;
@@ -289,8 +286,9 @@ export class GeminiAssistantModal extends Modal {
 			}
 		});
 		const ensureSendButton = (activeKey: boolean): void => {
+			subtitle.toggleClass("pl-hidden", activeKey);
 			if (activeKey && !this.sendBtn) {
-				this.sendBtn = composer.createEl("button", { cls: "mod-cta pl-ai-send", text: "Send directly" });
+				this.sendBtn = composer.createEl("button", { cls: "mod-cta pl-ai-send", text: "Send" });
 				this.sendBtn.disabled = this.busy;
 				this.sendBtn.addEventListener("click", () => void this.send());
 			} else if (!activeKey && this.sendBtn) {
@@ -325,7 +323,7 @@ export class GeminiAssistantModal extends Modal {
 		if (this.opts.imageBase64Png) {
 			const imgBtn = accountActions.createEl("button", {
 				cls: "mod-cta",
-				text: Platform.isDesktopApp ? "Copy image & open Gemini sidebar" : "Copy image & open Gemini (account) ↗",
+				text: "Copy image & open Gemini",
 			});
 			imgBtn.addEventListener("click", () => {
 				const openSidebar = this.host.openSidebar ? () => this.host.openSidebar!() : undefined;
@@ -333,22 +331,15 @@ export class GeminiAssistantModal extends Modal {
 			});
 		}
 		const textProBtn = accountActions.createEl("button", {
-			cls: this.opts.imageBase64Png ? "" : "mod-cta",
-			text: this.opts.imageBase64Png
-				? Platform.isDesktopApp
-					? "Copy question & image & open Gemini sidebar"
-					: "Copy question, context & image & open Gemini ↗"
-				: Platform.isDesktopApp
-					? "Copy question & open Gemini sidebar"
-					: "Copy question + context & open Gemini ↗",
+			cls: this.opts.imageBase64Png || hasKey ? "" : "mod-cta",
+			text: this.opts.imageBase64Png ? "Copy question and image & open Gemini" : "Copy question & open Gemini",
 		});
 		textProBtn.addEventListener("click", () => void this.openInGoogleAiPro());
 
 		// 6. Collapsible optional API section
 		const adv = contentEl.createEl("details", { cls: "pl-ai-advanced" });
-		const advSummary = adv.createEl("summary", {
-			text: hasKey ? "Direct mode active (change API key / model)" : "Optional: direct answer in Obsidian without switching apps (API key)",
-		});
+		const directLabel = (enabled: boolean) => enabled ? "Direct mode active · model and API key" : "Optional API key for direct replies";
+		const advSummary = adv.createEl("summary", { text: directLabel(hasKey) });
 		const advBody = adv.createDiv({ cls: "pl-ai-advanced-body" });
 		const modelSelect = advBody.createEl("select", { cls: "dropdown pl-ai-model" });
 		const currentModel = sanitizeGeminiModel(this.host.getModel());
@@ -371,9 +362,8 @@ export class GeminiAssistantModal extends Modal {
 			this.host.setApiKey(keyInput.value.trim());
 			new Notice("Saved.");
 			const activeKey = this.host.getApiKey().trim().length > 0;
-			advSummary.setText(
-				activeKey ? "Direct mode active (change API key / model)" : "Optional: direct answer in Obsidian without switching apps (API key)",
-			);
+			advSummary.setText(directLabel(activeKey));
+			textProBtn.toggleClass("mod-cta", !activeKey && !this.opts.imageBase64Png);
 			ensureSendButton(activeKey);
 		});
 		const getKeyLink = row.createEl("a", {

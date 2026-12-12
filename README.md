@@ -96,7 +96,7 @@ Install the plugin on each device (or let Obsidian Sync sync your plugins: **Set
 3. Pick a tool on the toolbar. **Tap the active tool again** to open its options.
 4. Use **Undo / Redo** on the toolbar for ink. Editor undo (Ctrl/Cmd+Z) undoes text.
 
-On a computer without a pen, open the toolbar's **⋯ → Mouse draws** to draw with the mouse. Otherwise the mouse reads and selects ink (see [Desktop](#desktop-mouse-select-tool-and-keyboard-shortcuts)).
+On a computer without a pen, click the **Pen** button to draw with the mouse. Otherwise the mouse reads and selects ink (see [Desktop](#desktop-mouse-select-tool-and-keyboard-shortcuts)).
 
 Use **Disable Ink Pages for this note** in the note's **⋯** menu to edit it with the regular Obsidian editor. Use **Enable Ink Pages for this note** to bring back the saved ink and text boxes. The command palette also offers **Ink Pages: Enable or disable for this note**. The choice is saved in the note's `ink-pages` property.
 
@@ -104,35 +104,24 @@ Use **Disable Ink Pages for this note** in the note's **⋯** menu to edit it wi
 
 ### The toolbar
 
-```
-( grip | undo  redo | pen  eraser  highlighter  lasso  ruler  geometry  fx  ai | presets & colors | ⋯ )
-```
+The toolbar adapts to the available space in each pane. Text, Pen, Highlighter, Eraser, Lasso and **⋯** stay together. The color strip moves into the active tool's options on narrow screens. When space gets tighter, Ruler, Shapes and Formula move to the top of **⋯**, followed by Undo and Redo.
 
 - **Move it** by dragging the grip (the dotted handle). Near the left or right edge it turns vertical, and near the top or bottom it turns horizontal.
-- **Tap the grip** to collapse the bar to undo/redo and tools, and tap again to expand it. When it is collapsed, tapping the active pen or highlighter opens a popover with its presets and colors.
+- **Tap the grip** to collapse the toolbar. Ruler, Shapes and Formula move to **⋯**. Tap the active pen or highlighter for presets and colors. Tap the grip again to expand.
 - **Hold the grip** (pen or finger, half a second) or **right-click it** to snap the bar to Top center, Bottom center, Left middle, Right middle, or a corner.
 - **Tool popovers.** The first tap selects a tool. A tap on the already-active tool opens its options.
-- **⋯ menu:**
-  - Gemini KI-Assistent fragen (open Gemini AI assistant)
-  - Weitere Seite anhängen (+ Platz) (add extra scrollable page space below the note)
-  - Hide ink / Show ink
-  - Include ink in PDF export (toggle)
-  - Export PDF with ink / Export PDF without ink
-  - Export PDF (document style), or Export PDF (themed style) when your default export style is Document
-  - Mouse draws (desktop only)
-  - Move toolbar to bottom center (when it has been moved)
-  - Zoom controls (`−`, current percentage / reset to `100%`, `+`)
-  - Page boundary guides (`Off`, `A4`, `A4 ↔`, `A3`, `A3 ↔`, `Letter`)
+- **⋯ → Page** contains zoom, page sizes, paper patterns, extra blank space and vertical spacing.
+- **⋯ → Tools** contains Gemini, the handwriting switch and any view controls that are hidden on the bar. Select a drawing tool to resume handwriting.
+- **⋯ → PDF** lets you choose the style and whether to include ink in a single export. Set the defaults in **Settings → Ink Pages → PDF export**.
 - The toolbar's position, edge and collapsed state are saved per device. The toolbar is hidden in Reading view. To hide it entirely, use the ribbon icon (pencil), the **Toggle ink toolbar** command, or the settings.
 
 ### Pen
 
 - **Presets:** Thin (about 0.3 mm), Dashed, and Thick (about 0.5 mm). You can change the widths in the settings.
 - **Colors:** Black, Red, Blue, Orange, Purple, Green and Coral. "Black" is the theme's text color: black in light themes and light in dark themes.
-- **Pen popover:**
+- **Pen popover** (expand **Stroke settings** for tilt, smoothing and shape snapping)
   - **Pen type:** *Ballpoint* (constant width), *Fountain* (pressure and speed vary the width, with soft tapered ends), *Pencil* (soft graphite shading with tilt), *Marker* (bold smooth felt-tip), or *Calligraphy* (high-contrast ribbon). Dashed is always ballpoint.
   - **Tilt shading (Neigung):** Tilting the Apple Pencil widens strokes for shading.
-  - **Formula mode (auto LaTeX):** Quick toggle for handwriting-to-LaTeX conversion.
   - **Smoothing:** Off, Light, Medium (default) or Strong. It filters jitter while you write. Lines are always drawn as smooth curves.
   - **Snap to shape (draw and hold)** on or off, and **Hold for** 0.3, 0.5, 0.8 or 1.2 s.
 
@@ -184,7 +173,7 @@ Draw a shape and **keep the pen still** at the end (0.5 s by default). The strok
 
 #### Geometry button
 
-Tap the **Geometry** button (shapes icon) to pick an explicit shape drawing mode (**Freehand**, **Line**, **Arrow**, **Rectangle**, **Ellipse**, **Triangle**, **Circle**), toggle **Lineal**, **Geodreieck**, or **Zirkel**, or switch **Page limits (PDF preview)**.
+Use **Shapes** to select Freehand, Line, Arrow, Rectangle, Ellipse, Triangle or Circle. Tap **Pen** to return to freehand writing.
 
 #### Ruler, set square, and compass
 
@@ -195,7 +184,7 @@ Tap the **Ruler** button (ruler icon) to activate the straight ruler (`Lineal`),
 
 ### Pen favorites
 
-Tap a favorite to recall its width, color and pen feel. Tap the selected favorite again to edit it. Use **+** to save the current pen. The toolbar holds up to four favorites. To change one color in the strip, tap the active swatch and choose a new color.
+Tap the active pen to find **Saved pens**. Tap a favorite to recall its width, color and pen feel. Tap the selected favorite again to edit it. Use **+** to save the current pen. The toolbar holds up to four favorites. To change one color in the strip, tap the active swatch and choose a new color.
 
 ### Scribble to erase and Pencil gestures
 
@@ -205,19 +194,19 @@ Tap a favorite to recall its width, color and pen feel. Tap the selected favorit
 
 ### Page boundary guides, extra blank pages, and zoom
 
-- **Page boundary guides:** Dashed sheet edges and page-break lines (`A4`, `A4 ↔`, `A3`, `A3 ↔`, `Letter`, or `Off`; `A4` by default) match Obsidian's PDF export dimensions so diagrams stay inside printable pages. Switch via **⋯**, the **Geometry** popover, **Settings**, or the **Cycle page boundary guides** command.
-- **Extra blank pages:** You can draw freely below the last line of any note — the canvas expands automatically. Use **⋯ → Weitere Seite anhängen (+ Platz)** or the **Add blank page space below note** command to append extra scrollable room at the bottom.
+- **Page boundary guides:** Dashed sheet edges and page-break lines (`A4`, `A4 ↔`, `A3`, `A3 ↔`, `Letter`, or `Off`; `A4` by default) match Obsidian's PDF export dimensions so diagrams stay inside printable pages. Switch via **⋯ → Page**, **Settings**, or the **Cycle page boundary guides** command.
+- **Extra blank pages:** You can draw freely below the last line of any note — the canvas expands automatically. Use **⋯ → Page → Add blank page space** or the **Add blank page space below note** command to append extra scrollable room at the bottom.
 - **Zoom:** Pinch with two fingers (50%–300%), use Ctrl/Cmd+Wheel on desktop, or use the **⋯** zoom controls and **Zoom page in / out / Reset page zoom (100%)** commands. Text, ink, page guides, and rulers share a single zoom transform so alignment stays locked.
 
 ### Formulas (LaTeX)
 
-- **Formula mode (`fx`):** Toggle **Formula mode** on the toolbar (or in the Pen popover, or via **Toggle formula mode (handwrite to LaTeX)**). After pausing for the configured delay (default `1200 ms`), handwritten strokes are recognized and shown in a confirmation bar where you can edit the LaTeX, send it to Gemini, insert `$...$` / `$$...$$` into the note, or keep your handwriting.
+- **Formula mode (`fx`):** Toggle **Formula mode** on the toolbar (or via **Toggle formula mode (handwrite to LaTeX)**). After pausing for the configured delay (default `1200 ms`), handwritten strokes are recognized and shown in a confirmation bar where you can edit the LaTeX, send it to Gemini, insert `$...$` / `$$...$$` into the note, or keep your handwriting.
 - **From a selection:** Select an equation with the lasso and tap **To LaTeX** (or run **Convert selected ink formula to LaTeX**).
 - **Recognizer:** Works 100% offline out of the box (digits, fractions, square roots, superscripts/subscripts, integrals, sums, Greek symbols, and German handwriting variants). Optionally switch to **Gemini Vision API** or **OpenAI Vision API** in **Settings → Formulas (LaTeX)**.
 
 ### Gemini AI assistant
 
-- Open from the **sparkles** button on the toolbar, **⋯ → Gemini KI-Assistent fragen**, **Frag KI** in the lasso menu (attaches a PNG of the selected handwriting), or the commands **Open Gemini AI assistant** and **Open Gemini account sidebar (Google AI Pro)**.
+- Open from **⋯ → Tools → Ask Gemini**, **Frag KI** in the lasso menu (attaches a PNG of the selected handwriting), or the commands **Open Gemini AI assistant** and **Open Gemini account sidebar (Google AI Pro)**.
 - **Desktop:** Open the embedded Google Gemini sidebar (`https://gemini.google.com/app` in a persistent session so you can sign in with your Google AI Pro account without an API key), or use the assistant modal.
 - **iPad / mobile & modal:** 1-tap clipboard handoff copies your handwritten selection image or question + note context and opens Google AI Pro (`gemini.google.com/app`, handy in Split View / Slide Over). Optionally paste a local Google AI Studio API key in settings for direct in-app replies using Gemini 2.5 Flash, Gemini 2.5 Pro, or Gemini 2.5 Flash-Lite.
 
@@ -238,8 +227,8 @@ Choose **Screenshot** in the lasso menu to open a dialog with a crop frame aroun
 ### Reading view and PDF export
 
 - Ink shows in **Reading view**, placed next to the same blocks as in the editor. Ink below a paragraph or below the end of the note gets room so it doesn't cover the next block.
-- **Export to PDF:** Obsidian's own **Export to PDF** includes ink when **Include ink in PDF export** is on (the default, per device). For a single export, use **⋯ → Export PDF with ink / without ink** or the commands of the same name. They don't change the toggle.
-- **Document style:** **⋯ → Export PDF (document style)** (or the command **Export to PDF (document style)**) exports this one note like a plain Word document: white page, black text in a classic font at 12 pt with 1.15 line spacing, plain black headings, black underlined links, thin black table borders, code in a monospace font on light grey, callouts and quotes as simple boxes without colors or icons, tags as plain text, thin grey horizontal rules, `==highlights==` in light yellow, and math in black at the text size. It ignores your theme and CSS snippets for that export only; your notes and Obsidian look unchanged. Ink follows the **Include ink in PDF export** toggle and is placed against the document-style text, so marks over words stay on their words. Pick the font (Serif = Times New Roman, Sans = Calibri) under **Document style font**. If you want every export to look like this, set **Default export style** to **Document**: Obsidian's own Export to PDF and the with/without-ink entries then use it, and the menu offers **Export PDF (themed style)** instead.
+- **Export to PDF:** Obsidian's own **Export to PDF** includes ink when **Include ink in PDF export** is on (the default, per device). For a single export, use **⋯ → PDF → Include ink** and tap **Export PDF**, or use the commands to export with or without ink. They don't change the toggle.
+- **Document style:** **⋯ → PDF → Document → Export PDF** (or the command **Export to PDF (document style)**) exports this one note like a plain Word document: white page, black text in a classic font at 12 pt with 1.15 line spacing, plain black headings, black underlined links, thin black table borders, code in a monospace font on light grey, callouts and quotes as simple boxes without colors or icons, tags as plain text, thin grey horizontal rules, `==highlights==` in light yellow, and math in black at the text size. It ignores your theme and CSS snippets for that export only; your notes and Obsidian look unchanged. Ink follows the **Include ink in PDF export** toggle and is placed against the document-style text, so marks over words stay on their words. Pick the font (Serif = Times New Roman, Sans = Calibri) under **Document style font**. If you want every export to look like this, set **Default export style** to **Document**: Obsidian's own Export to PDF and the with/without-ink entries then use it, and you can still pick **Themed** for a single export.
 - PDFs are always **white paper with dark ink**, whatever your theme. Tall drawings below the end of a note are split cleanly across pages between strokes.
 
 ### Dark mode
@@ -248,10 +237,10 @@ Stored colors never change; what is painted follows the theme. "Black" ink (and 
 
 ### Desktop: mouse, Select tool and keyboard shortcuts
 
-On a computer the mouse reads by default, and the toolbar is the **slim** bar: Undo, Redo, **Select**, AI assistant, Show/Hide ink, ⋯.
+On a computer the mouse reads by default, and the toolbar is the **slim** bar: Undo, Redo, Text, Draw with mouse, **Select**, Show/Hide ink and ⋯.
 
 - **Pens always draw.** The first time a pen (Surface Pen, Wacom…) touches a note, that device switches to the full drawing toolbar. The setting **Pen on this device** controls this.
-- **Mouse draws** (⋯ menu, settings, or the **Toggle mouse draws** command) makes the left mouse button draw and shows the full toolbar.
+- **Mouse draws** (pen button, settings, or the **Toggle mouse draws** command) makes the left mouse button draw and shows the full toolbar.
 - **Select tool** (slim bar, or the **Toggle select tool** command) lets the mouse rearrange ink:
   - **Click a stroke** to select it (and drag to move it). **Drag on empty space** to select with a rectangle, or with a freeform loop (choose in the Select popover).
   - Drag the selection to move it, or drag its handle to resize it. The same menu as the lasso appears.
@@ -381,7 +370,7 @@ The current tool, pen preset, colors, highlighter width, and active guide angles
 Only pens draw (and the mouse when *Mouse draws* is on). If a finger draws, your device may report it as a pen. On Windows, if the pen scrolls the page instead of drawing, make sure the pen hovers over the note briefly before touching, and report it as an issue.
 
 **The toolbar disappeared.**
-Use the ribbon pencil icon or the **Toggle ink toolbar** command. If it's off-screen, hold or right-click the grip and choose a position, or use **⋯ → Move toolbar to bottom center**. The toolbar never shows in Reading view.
+Use the ribbon pencil icon or the **Toggle ink toolbar** command. If it's off-screen, hold or right-click the grip and choose a position, or use **⋯ → Tools → Reset toolbar position**. The toolbar never shows in Reading view.
 
 **I see the slim toolbar on my computer but want to draw.**
 Use a pen (it switches automatically), turn on **Pen on this device**, or turn on **Mouse draws**.
@@ -393,7 +382,7 @@ Check that your sync includes the ink folder (for Obsidian Sync: "All other file
 Ink finds its line again by the line's content. If a line was rewritten completely, its ink stays near the old position. Select the ink with the lasso and move it.
 
 **The PDF has no ink.**
-Check **Include ink in PDF export** (per device), or use **⋯ → Export PDF with ink**.
+Check **Include ink in PDF export** (per device), or use **⋯ → PDF** and enable **Include ink**.
 
 **I erased by accident.**
 Use **Undo** on the toolbar (ink undo is separate from text undo).
