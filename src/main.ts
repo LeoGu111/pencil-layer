@@ -568,8 +568,8 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		this.pdfExport?.run(choice, view);
 	}
 
-	printOptions(): ExportOptions {
-		if (this.pdfExport) return this.pdfExport.takeOptions();
+	printOptions(path: string): ExportOptions {
+		if (this.pdfExport) return this.pdfExport.takeOptions(path);
 		return { include: this.settings.includeInkInPdf, style: this.settings.defaultExportStyle };
 	}
 

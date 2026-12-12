@@ -26,6 +26,7 @@ interface Commands {
 
 export class PdfExporter {
 	private override: ExportOverride | null = null;
+	private notePath: string | null = null;
 	private observer: MutationObserver | null = null;
 	private dialog: Element | null = null;
 	private timers: number[] = [];
@@ -50,16 +51,27 @@ export class PdfExporter {
 	run(choice: ExportChoice, view?: MarkdownView | null): boolean {
 		const v = view ?? this.app.workspace.getActiveViewOfType(MarkdownView);
 		const commands = this.commands();
-		if (!v || !commands || !this.canExport(v)) return false;
+		if (!v?.file || !commands || !this.canExport(v)) return false;
 		// The export works on the active leaf (a toolbar of another pane exports its own note).
 		if (this.app.workspace.getActiveViewOfType(MarkdownView) !== v) this.app.workspace.setActiveLeaf(v.leaf, { focus: false });
 		this.reset();
-		this.override = arm(choice, Date.now());
+		const request = this.override = arm(choice, Date.now());
+		this.notePath = v.file.path;
 		const doc = activeDocument;
 		const before = new Set(Array.from(doc.body.children).filter(isDialog));
 		this.observer = new MutationObserver(() => this.onMutation(doc));
 		this.observer.observe(doc.body, { childList: true });
-		commands.executeCommandById(EXPORT_COMMAND);
+		try {
+			if (!commands.executeCommandById(EXPORT_COMMAND)) {
+				this.setOverride(null);
+				return false;
+			}
+		} catch (error) {
+			this.setOverride(null);
+			throw error;
+		}
+		// The print processor can run synchronously on mobile.
+		if (this.override !== request) return true;
 		this.dialog = Array.from(doc.body.children).find((c) => isDialog(c) && !before.has(c)) ?? null;
 		this.timers.push(
 			window.setTimeout(() => {
@@ -70,7 +82,8 @@ export class PdfExporter {
 	}
 
 	/** The print post-processor: ink and style of THIS export. Consumes the one-shot override. */
-	takeOptions(): ExportOptions {
+	takeOptions(path?: string): ExportOptions {
+		if (path !== undefined && path !== this.notePath) return this.defaults();
 		const { include, style, next } = take(this.override, this.defaults(), Date.now());
 		this.override = next;
 		this.reset();
@@ -115,6 +128,7 @@ export class PdfExporter {
 	}
 
 	private reset(): void {
+		this.notePath = null;
 		this.observer?.disconnect();
 		this.observer = null;
 		this.dialog = null;

@@ -314,6 +314,11 @@ describe("non-intrusive editor DOM overrides", () => {
 		expect(sizer.cssProps["--pl-zoom-width"]).toBeUndefined();
 
 		zoom.setZoom(2);
+		zoom.resetForNote();
+		expect(sizer.classList.contains("pl-zoom-host")).toBe(true);
+		expect(sizer.classList.contains("pl-zoom-target")).toBe(false);
+
+		zoom.setZoom(2);
 		zoom.destroy();
 		expect(sizer.classList.contains("pl-zoom-target")).toBe(false);
 		expect(sizer.classList.contains("pl-zoom-host")).toBe(false);

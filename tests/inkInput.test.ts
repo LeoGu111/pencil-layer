@@ -5,6 +5,7 @@ import { InkView, type InkHost } from "../src/inkView";
 import { emptyInk, type Stroke } from "../src/model";
 import { DEFAULT_SYNCED, defaultLocal, type PencilSettings } from "../src/settings";
 import { elementBoxScale, overlayOrigin, unzoomedLineTop } from "../src/textHighlightView";
+import { pageGuideMetrics } from "../src/pageGuides";
 import { CharAnchors } from "../src/charAnchorView";
 
 class TestElement extends EventTarget {
@@ -159,6 +160,7 @@ function makeEditor(settings: Partial<PencilSettings> = {}) {
 	const toggleEraser = vi.fn();
 	const runPencilGestureAction = vi.fn();
 	const addStroke = vi.fn<(path: string, stroke: Stroke) => void>();
+	const history = { canUndo: () => true, canRedo: () => true, undo: vi.fn(), redo: vi.fn() };
 	const elements: TestElement[] = [];
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 	vi.stubGlobal("window", { setTimeout, clearTimeout, requestAnimationFrame: vi.fn(() => 1), cancelAnimationFrame: vi.fn() });
@@ -171,13 +173,14 @@ function makeEditor(settings: Partial<PencilSettings> = {}) {
 		},
 	});
 	const state = EditorState.create({ doc: "Result: 12.5 mA" });
+	let path = "Test.md";
 	const view = {
 		scrollDOM,
 		contentDOM: Object.assign(new TestElement(), { clientWidth: 100 }),
 		state: {
 			doc: state.doc,
 			selection: state.selection,
-			field: (field: unknown) => (field === undefined ? { file: { extension: "md", path: "Test.md" } } : undefined),
+			field: (field: unknown) => (field === undefined ? { file: { extension: "md", path } } : undefined),
 		},
 		documentTop: 0,
 		lineBlockAt: () => ({ top: 0, bottom: 20 }),
@@ -185,7 +188,8 @@ function makeEditor(settings: Partial<PencilSettings> = {}) {
 		requestMeasure: vi.fn(),
 	};
 	const host = {
-		store: { subscribe: vi.fn(), load: () => new Promise(() => {}), isLoaded: () => true, get: emptyInk, setContentWidth: vi.fn(), addStroke },
+		isRenaming: () => false,
+		store: { ...history, subscribe: vi.fn(), load: () => new Promise(() => {}), isLoaded: () => true, get: emptyInk, setContentWidth: vi.fn(), addStroke },
 		getSettings: () => ({ ...DEFAULT_SYNCED, ...defaultLocal(true), tool: "lasso", doubleTapEraser: true, ...settings }),
 		registerInkView: vi.fn(),
 		penSeen: vi.fn(),
@@ -216,12 +220,48 @@ function makeEditor(settings: Partial<PencilSettings> = {}) {
 		});
 		scrollDOM.dispatchEvent(event);
 	};
-	return { pointer, toggleEraser, runPencilGestureAction, elements, scrollDOM, ink, addStroke };
+	const touch = (type: string, contacts: number[], changed: number[], xOffset = 0) => {
+		const finger = (id: number) => ({ identifier: id, clientX: id * 100 + (id === 2 ? xOffset : 0), clientY: 200 });
+		return scrollDOM.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), {
+			touches: contacts.map(finger), changedTouches: changed.map(finger),
+		}));
+	};
+	const switchTo = (file: string) => {
+		path = file;
+		ink.update({ docChanged: true, startState: state } as ViewUpdate);
+	};
+	return { switchTo, pointer, touch, history, toggleEraser, runPencilGestureAction, elements, scrollDOM, ink, addStroke };
 }
 
 afterEach(() => {
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+
+it("ignores recognition that finishes after switching away and back to the same file", async () => {
+	const { ink, switchTo } = makeEditor({ tool: "pen", mathMode: true, mathProvider: "offline" });
+	const bar = ink["formulaBar"];
+	const pending = bar.convertStrokesToLatex([{
+		id: "minus", anchor: { line: 0, hash: "" }, pos: 0, tool: "pen", color: "ink", size: 2,
+		points: [[0, 10, 0.5], [30, 10, 0.5]],
+	}]);
+	switchTo("Other.md");
+	switchTo("Test.md");
+	expect(await pending).toBe(false);
+	expect(bar["pendingMath"]).toBeNull();
+});
+
+it("clears the pending formula, stroke timer and leaf overlay on a same-tab note switch", () => {
+	const { ink, switchTo } = makeEditor({ tool: "pen", mathMode: true });
+	const bar = ink["formulaBar"];
+	bar.recordPenStroke("current");
+	const overlay = new TestElement();
+	Object.assign(bar, { barEl: overlay, pendingMath: { path: "Test.md" } });
+	switchTo("Other.md");
+	expect(overlay.remove).toHaveBeenCalledOnce();
+	expect(bar["buffer"]).toEqual([]);
+	expect(bar["timer"]).toBeNull();
+	expect(bar["pendingMath"]).toBeNull();
 });
 
 describe("interrupted Pencil contact in the editor", () => {
@@ -808,12 +848,11 @@ describe("free drawing without Ink spaces", () => {
 		});
 
 		const currentZoom = () => {
-			const m = /scale\(([^)]+)\)/.exec(sizerCss.transform ?? "");
-			return m ? Number(m[1]) : 1;
+			return Number(sizerCss["--pl-zoom-scale"]) || 1;
 		};
 		const sizerOffsetLeft = () => {
-			if (sizerCss.marginLeft !== undefined && sizerCss.marginLeft !== "") {
-				return padL + parseFloat(sizerCss.marginLeft);
+			if (sizerCss["--pl-zoom-margin-left"] !== undefined && sizerCss["--pl-zoom-margin-left"] !== "") {
+				return padL + parseFloat(sizerCss["--pl-zoom-margin-left"]);
 			}
 			return (scrollDOM.clientWidth - baseSizerW) / 2;
 		};
@@ -897,7 +936,7 @@ describe("free drawing without Ink spaces", () => {
 		expect(rect152.left).toBeGreaterThanOrEqual(scrollerLeft);
 		expect(rect152.width).toBeCloseTo(baseSizerW * 1.52, 1);
 		expect(sizer.classList.toggle).toHaveBeenCalledWith("pl-zoom-target", true);
-		expect(sizerCss.marginLeft).toBe("0px");
+		expect(sizerCss["--pl-zoom-margin-left"]).toBe("0px");
 
 		// Spacer allows scrolling across the entire zoomed width (including right print margin).
 		const spacer = createdDivs[0];
@@ -928,7 +967,7 @@ describe("free drawing without Ink spaces", () => {
 		ink.resetZoom();
 		expect(ink.getZoom()).toBe(1);
 		expect(scrollDOM.scrollLeft).toBe(0);
-		expect(sizerCss.marginLeft).toBe("");
+		expect(sizerCss["--pl-zoom-margin-left"]).toBe("");
 		expect(sizer.classList.toggle).toHaveBeenLastCalledWith("pl-zoom-target", false);
 		expect(spacer.remove).toHaveBeenCalledOnce();
 
@@ -1059,7 +1098,82 @@ describe("geometry guide transient drag and reset", () => {
 	});
 });
 
-describe("iPad real-device pinch, scroll recovery, and consecutive reused-pointerId strokes", () => {
+describe("iPad touch and Pencil event sequences", () => {
+	it("allows one-finger scrolling immediately between two Pencil strokes while zoomed", () => {
+		const { pointer, touch, ink, addStroke } = makeEditor({ tool: "pen", doubleTapEraser: false });
+		ink.setZoom(1.5);
+		pointer("pointerdown", 1, 10, 20);
+		pointer("pointermove", 1, 35, 40);
+		pointer("pointerup", 1, 60, 55);
+		expect(touch("touchstart", [2], [2])).toBe(true);
+		expect(touch("touchmove", [2], [2], 90)).toBe(true);
+		touch("touchend", [], [2], 90);
+		pointer("pointerdown", 1, 20, 40);
+		pointer("pointerup", 1, 70, 80);
+		expect(addStroke).toHaveBeenCalledTimes(2);
+		expect(ink.getZoom()).toBe(1.5);
+	});
+
+	it("recognizes stationary two- and three-finger taps on the final lift", () => {
+		const { touch, history, ink } = makeEditor();
+		for (const count of [2, 3]) {
+			const down: number[] = [];
+			for (let id = 1; id <= count; id++) {
+				down.push(id);
+				touch("touchstart", down, [id]);
+			}
+			while (down.length) {
+				const lifted = down.shift()!;
+				touch("touchend", down, [lifted]);
+			}
+		}
+		expect(history.undo).toHaveBeenCalledExactlyOnceWith("Test.md");
+		expect(history.redo).toHaveBeenCalledExactlyOnceWith("Test.md");
+		expect(ink.getZoom()).toBe(1);
+	});
+
+	it("zooms on a fast first move and ignores a replacement pair until a fresh gesture", () => {
+		const { touch, history, ink } = makeEditor();
+		touch("touchstart", [1, 2], [1, 2]);
+		touch("touchmove", [1, 2], [2], 100);
+		const zoom = ink.getZoom();
+		expect(zoom).toBeCloseTo(2 / 1.02, 3);
+		touch("touchstart", [1, 2, 3], [3], 100);
+		touch("touchend", [1, 3], [2], 100);
+		touch("touchmove", [1, 3], [3]);
+		expect(ink.getZoom()).toBe(zoom);
+		touch("touchend", [], [1, 3]);
+		expect(history.undo).not.toHaveBeenCalled();
+		expect(history.redo).not.toHaveBeenCalled();
+		expect(touch("touchstart", [4], [4])).toBe(true);
+		expect(touch("touchmove", [4], [4])).toBe(true);
+	});
+
+	it("responds immediately when the pinch reverses at either zoom limit", () => {
+		const { touch, ink } = makeEditor();
+		touch("touchstart", [1, 2], [1, 2]);
+		touch("touchmove", [1, 2], [2], 400);
+		expect(ink.getZoom()).toBe(3);
+		touch("touchmove", [1, 2], [2], 350);
+		expect(ink.getZoom()).toBeCloseTo(2.7, 3);
+		touch("touchmove", [1, 2], [2], -50);
+		expect(ink.getZoom()).toBe(0.5);
+		touch("touchmove", [1, 2], [2], -40);
+		expect(ink.getZoom()).toBeCloseTo(0.6, 3);
+	});
+
+	it("does not undo a canceled tap or a small pinch whose fingers moved less than the tap tolerance", () => {
+		const { touch, history, ink } = makeEditor();
+		touch("touchstart", [1, 2], [1, 2]);
+		touch("touchcancel", [1], [2]);
+		touch("touchend", [], [1]);
+		touch("touchstart", [1, 2], [1, 2]);
+		touch("touchmove", [1, 2], [2], 6);
+		touch("touchend", [], [1, 2], 6);
+		expect(ink.getZoom()).toBeGreaterThan(1);
+		expect(history.undo).not.toHaveBeenCalled();
+	});
+
 	it("pinch-to-zoom works with realistic iPad finger radii (35-45 px) and does not get blocked as palm", () => {
 		const { scrollDOM, ink } = makeEditor({ tool: "pen", doubleTapEraser: false });
 		const touchStart = Object.assign(new Event("touchstart", { cancelable: true }), {
@@ -1123,5 +1237,263 @@ describe("iPad real-device pinch, scroll recovery, and consecutive reused-pointe
 			changedTouches: [{ ...finger, clientY: 220 }],
 		});
 		expect(scrollDOM.dispatchEvent(tm)).toBe(true);
+	});
+
+	it("keeps canvas bottom padding stable (no feedback oscillation) and expands downward as strokes are drawn", () => {
+		const doc = EditorState.create({ doc: "Short note" }).doc;
+		let appliedPadBottom = 0;
+		const strokes: Stroke[] = [];
+		let pendingMeasure: { read: (v: EditorView) => unknown; write: (v: unknown) => void } | null = null;
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+		vi.stubGlobal("window", { setTimeout, clearTimeout, requestAnimationFrame: vi.fn(() => 1), cancelAnimationFrame: vi.fn() });
+		vi.stubGlobal("getComputedStyle", () => ({
+			paddingLeft: "0",
+			paddingRight: "0",
+			paddingTop: "0",
+			borderLeftWidth: "0",
+			borderTopWidth: "0",
+			borderRightWidth: "0",
+		}));
+		vi.stubGlobal("activeDocument", { createElementNS: () => new TestElement() });
+		const scrollDOM = Object.assign(new TestElement(), {
+			scrollLeft: 0,
+			scrollTop: 0,
+			clientWidth: 800,
+			clientHeight: 900,
+			setPointerCapture: vi.fn(),
+			hasPointerCapture: vi.fn(() => true),
+			releasePointerCapture: vi.fn(),
+			getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 900, bottom: 900 }),
+		});
+		const contentDOM = Object.assign(new TestElement(), {
+			clientWidth: 700,
+			offsetWidth: 700,
+			get offsetHeight() {
+				return 40 + appliedPadBottom;
+			},
+			setCssProps: vi.fn((props: Record<string, string>) => {
+				if (props["--pl-canvas-pad-bottom"]) appliedPadBottom = parseFloat(props["--pl-canvas-pad-bottom"]) || 0;
+			}),
+			getBoundingClientRect: () => ({ left: 0, top: 0, width: 700, height: 40 + appliedPadBottom, bottom: 40 + appliedPadBottom }),
+		});
+		const view = {
+			scrollDOM,
+			contentDOM,
+			state: {
+				doc,
+				selection: EditorState.create({ doc: doc.toString() }).selection,
+				field: (field: unknown) => (field === undefined ? { file: { extension: "md", path: "Scroll.md" } } : undefined),
+			},
+			scaleX: 1,
+			scaleY: 1,
+			documentTop: 0,
+			// Mirror real CM6: contentHeight = docHeight + paddingTop + paddingBottom
+			get contentHeight() {
+				return 40 + appliedPadBottom;
+			},
+			get documentPadding() {
+				return { top: 0, bottom: appliedPadBottom };
+			},
+			viewport: { from: 0, to: doc.length },
+			lineBlockAt: () => ({ from: 0, top: 0, bottom: 40 }),
+			lineBlockAtHeight: () => ({ from: 0, top: 0, bottom: 40 }),
+			requestMeasure: vi.fn((spec: { read: (v: EditorView) => unknown; write: (v: unknown) => void }) => {
+				pendingMeasure = spec;
+			}),
+		};
+		const host = {
+			store: {
+				subscribe: vi.fn(),
+				load: () => new Promise(() => {}),
+				isLoaded: () => true,
+				get: () => ({ version: 2, strokes }),
+				allStrokes: () => strokes,
+				setContentWidth: vi.fn(),
+				addStroke: vi.fn((_p: string, s: Stroke) => strokes.push(s)),
+			},
+			getSettings: () => ({ ...DEFAULT_SYNCED, ...defaultLocal(true), pageGuide: "A4" as const, tool: "pen" as const, doubleTapEraser: false }),
+			registerInkView: vi.fn(),
+			penSeen: vi.fn(),
+			deskSelect: () => null,
+			selectionToolActive: () => false,
+		};
+		const ink = new InkView(view as unknown as EditorView, host as unknown as InkHost);
+		const flush = () => {
+			if (!pendingMeasure) return;
+			const m = pendingMeasure;
+			pendingMeasure = null;
+			m.write(m.read(view as unknown as EditorView));
+		};
+		flush();
+		const initialPad = appliedPadBottom;
+		// One sheet initially. Additional blank sheets are now appended explicitly.
+		expect(initialPad).toBe(pageGuideMetrics("A4")!.height - 40);
+
+		// Subsequent measure cycles must NOT oscillate or shrink appliedPadBottom!
+		contentDOM.setCssProps.mockClear();
+		ink.refresh();
+		flush();
+		expect(appliedPadBottom).toBe(initialPad);
+		expect(contentDOM.setCssProps).not.toHaveBeenCalled();
+
+		// A stroke extending onto page 2 expands the canvas to exactly two sheets.
+		strokes.push({
+			id: "low-1",
+			tool: "pen",
+			color: "ink",
+			size: 2,
+			anchor: { line: 0, hash: "" },
+			points: [[40, 1950, 0.5], [120, 2000, 0.5]],
+			pos: 0,
+		});
+		ink.refresh();
+		flush();
+		expect(appliedPadBottom).toBe(initialPad + pageGuideMetrics("A4")!.height);
+		const expandedPad = appliedPadBottom;
+		contentDOM.setCssProps.mockClear();
+		ink.refresh();
+		flush();
+		expect(appliedPadBottom).toBe(expandedPad);
+		expect(contentDOM.setCssProps).not.toHaveBeenCalled();
+	});
+
+	it("keeps paper centered when zooming out even when 100% page filled full viewport width, and anchors pinch without drift across 100%", () => {
+		const doc = EditorState.create({ doc: "Centered paper test" }).doc;
+		const scrollerW = 820;
+		const padL = 20;
+		const padR = 20;
+		const baseSizerW = 780; // fills inner width (820 - 40 = 780) so offsetLeft === padL at 100%
+		let sizerCss: Record<string, string> = {};
+		const sizer = Object.assign(new TestElement(), {
+			classList: {
+				add: vi.fn(),
+				remove: vi.fn(),
+				toggle: vi.fn(),
+				contains: (c: string) => c === "cm-sizer",
+			},
+			offsetWidth: baseSizerW,
+			offsetHeight: 2000,
+			offsetTop: 0,
+			setCssProps: vi.fn((props: Record<string, string>) => {
+				sizerCss = { ...sizerCss, ...props };
+			}),
+		});
+		const scrollDOM = Object.assign(new TestElement(), {
+			scrollLeft: 0,
+			scrollTop: 0,
+			clientWidth: scrollerW,
+			clientHeight: 900,
+			offsetWidth: scrollerW,
+			offsetHeight: 900,
+			setPointerCapture: vi.fn(),
+			hasPointerCapture: vi.fn(() => true),
+			releasePointerCapture: vi.fn(),
+			getBoundingClientRect: () => ({ left: 0, top: 0, width: scrollerW, height: 900, bottom: 900 }),
+			createDiv: vi.fn(() => Object.assign(new TestElement(), { isConnected: true })),
+		});
+		const currentZoom = () => {
+			return Number(sizerCss["--pl-zoom-scale"]) || 1;
+		};
+		const sizerOffsetLeft = () => (sizerCss["--pl-zoom-margin-left"] ? padL + parseFloat(sizerCss["--pl-zoom-margin-left"]) : padL);
+		Object.defineProperty(sizer, "offsetLeft", { get: () => sizerOffsetLeft() });
+		Object.defineProperty(sizer, "getBoundingClientRect", {
+			value: () => {
+				const z = currentZoom();
+				return {
+					left: sizerOffsetLeft() - scrollDOM.scrollLeft,
+					top: -scrollDOM.scrollTop,
+					width: baseSizerW * z,
+					height: 2000 * z,
+					bottom: 2000 * z - scrollDOM.scrollTop,
+				};
+			},
+		});
+		const contentDOM = Object.assign(new TestElement(), {
+			parentElement: sizer,
+			clientWidth: baseSizerW,
+			offsetWidth: baseSizerW,
+			offsetHeight: 2000,
+			contains: () => false,
+			getBoundingClientRect: () => sizer.getBoundingClientRect(),
+		});
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+		vi.stubGlobal("window", { setTimeout, clearTimeout, requestAnimationFrame: vi.fn(() => 1), cancelAnimationFrame: vi.fn() });
+		vi.stubGlobal("getComputedStyle", (el: unknown) =>
+			el === scrollDOM
+				? { paddingLeft: String(padL), paddingRight: String(padR), paddingTop: "0" }
+				: { paddingLeft: "0", paddingRight: "0", paddingTop: "0", borderLeftWidth: "0", borderTopWidth: "0", borderRightWidth: "0" },
+		);
+		vi.stubGlobal("activeDocument", { createElementNS: () => new TestElement() });
+		const requestMeasure = vi.fn();
+		const view = {
+			scrollDOM,
+			contentDOM,
+			state: {
+				doc,
+				selection: EditorState.create({ doc: doc.toString() }).selection,
+				field: (field: unknown) => (field === undefined ? { file: { extension: "md", path: "ZoomCenter.md" } } : undefined),
+			},
+			scaleX: 1,
+			scaleY: 1,
+			documentTop: 0,
+			contentHeight: 2000,
+			viewport: { from: 0, to: doc.length },
+			lineBlockAt: () => ({ from: 0, top: 0, bottom: 24 }),
+			lineBlockAtHeight: () => ({ from: 0, top: 0, bottom: 24 }),
+			requestMeasure,
+		};
+		const host = {
+			store: {
+				subscribe: vi.fn(),
+				load: () => new Promise(() => {}),
+				isLoaded: () => true,
+				get: emptyInk,
+				allStrokes: () => [],
+				setContentWidth: vi.fn(),
+			},
+			getSettings: () => ({ ...DEFAULT_SYNCED, ...defaultLocal(true), pageGuide: "A4" as const }),
+			registerInkView: vi.fn(),
+			penSeen: vi.fn(),
+			deskSelect: () => null,
+			selectionToolActive: () => false,
+		};
+		const ink = new InkView(view as unknown as EditorView, host as unknown as InkHost);
+
+		// Zoom out to 50% -> paper must be dead-centered (marginLeft = 195, negative marginRight = -390, scrollLeft = 0).
+		ink.setZoom(0.5);
+		expect(parseFloat(sizerCss["--pl-zoom-margin-left"])).toBeCloseTo(195, 1);
+		expect(parseFloat(sizerCss["--pl-zoom-margin-right"])).toBeCloseTo(-390, 1);
+		expect(sizerCss["--pl-zoom-margin-bottom"]).toBe("-1000px");
+		expect(scrollDOM.scrollLeft).toBe(0);
+
+		// Pinch from 50% across 100% up to ~150% around focal Y=300: document point under Y=300 stays locked,
+		// and heavy requestMeasure is deferred until pinch ends!
+		scrollDOM.scrollTop = 100;
+		const startDocY = (300 - sizer.getBoundingClientRect().top) / 0.5; // (300 + 100) / 0.5 = 800
+		requestMeasure.mockClear();
+		const dispatchTouch = (type: string, pts: [number, number][]) => {
+			const touches = pts.map(([x, y], i) => ({ touchType: "direct", identifier: i + 1, clientX: x, clientY: y, radiusX: 35, radiusY: 35 }));
+			scrollDOM.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { touches, changedTouches: touches }));
+		};
+		dispatchTouch("touchstart", [[310, 300], [510, 300]]); // dist 200, mid (410, 300)
+		dispatchTouch("touchmove", [[300, 300], [520, 300]]); // dist 220 -> activates deadband
+		dispatchTouch("touchmove", [[206, 300], [614, 300]]); // dist 408 -> ratio 2.0 -> zoom = 1.0!
+		expect(ink.getZoom()).toBeCloseTo(1.0, 2);
+		// Crossing 1.0 mid-pinch must keep startDocY anchored at clientY=300 (scrollTop = 800 * 1.0 - 300 = 500)!
+		expect(scrollDOM.scrollTop).toBeCloseTo(startDocY * 1.0 - 300, 1);
+		dispatchTouch("touchmove", [[104, 300], [716, 300]]); // dist 612 -> ratio 3.0 -> zoom = 1.5
+		expect(ink.getZoom()).toBeCloseTo(1.5, 2);
+		expect(scrollDOM.scrollTop).toBeCloseTo(startDocY * 1.5 - 300, 1);
+		// Heavy CM6 requestMeasure was NOT spammed during pinch frames!
+		expect(requestMeasure).not.toHaveBeenCalled();
+
+		// Lifting fingers triggers a single clean settle render.
+		dispatchTouch("touchend", []);
+		expect(requestMeasure).toHaveBeenCalledTimes(1);
+
+		// Presets keep the reading position at the vertical center of the viewport.
+		const centerDocY = (450 + scrollDOM.scrollTop) / ink.getZoom();
+		ink.resetZoom();
+		expect(scrollDOM.scrollTop + 450).toBeCloseTo(centerDocY, 1);
 	});
 });

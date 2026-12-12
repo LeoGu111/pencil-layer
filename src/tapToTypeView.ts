@@ -3,7 +3,7 @@
  * places the typing caret (optionally padding newlines/NBSP when `settings.tapToType` is enabled),
  * and automatically cleans up unused padding if the user moves away, blurs, or draws without typing.
  */
-import { Annotation } from "@codemirror/state";
+import { Annotation, Transaction } from "@codemirror/state";
 import type { EditorView, ViewUpdate } from "@codemirror/view";
 import { docOf, isDomNode, winOf } from "./dom";
 import type { MathInsertionLine } from "./mathBar";
@@ -104,6 +104,7 @@ export class TapToTypeController {
 	}
 
 	onDetach(): void {
+		this.cleanupScheduled = false;
 		this.navTap = null;
 		this.lastCompletedTap = null;
 		this.pendingPad = null;
@@ -226,7 +227,7 @@ export class TapToTypeController {
 		if (!isUnusedTapPadding(slice, restOfLine)) return;
 		this.view.dispatch({
 			changes: { from: pad.from, to: pad.to, insert: "" },
-			annotations: tapCleanupAnnotation.of(true),
+			annotations: [tapCleanupAnnotation.of(true), Transaction.addToHistory.of(false)],
 			userEvent: "delete.cleanup",
 		});
 	}
@@ -274,6 +275,7 @@ export class TapToTypeController {
 				this.view.dispatch({
 					changes: { from: plan.from, to: plan.from, insert: plan.insert },
 					selection: { anchor: plan.anchor },
+					annotations: Transaction.addToHistory.of(false),
 					userEvent: "input",
 				});
 				this.pendingPad = {

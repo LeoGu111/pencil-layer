@@ -20,7 +20,7 @@
  *
  * Legacy `.pl-reading-space` blocks (if present from older renders) are stripped on re-render.
  */
-import { App, MarkdownPostProcessorContext, MarkdownRenderChild, MarkdownView, Plugin, TFile } from "obsidian";
+import { App, MarkdownPostProcessorContext, MarkdownRenderChild, MarkdownView, Platform, Plugin, TFile } from "obsidian";
 import { dashArray, isCenterline, strokeToPath, bbox } from "./geometry";
 import { InkFile, Stroke, emptyInk, isEmptyInk, penStyleOf, resolveAnchor } from "./model";
 import type { PencilSettings } from "./settings";
@@ -50,6 +50,7 @@ import {
 	ownedRange,
 	printAreaHeight,
 	printAreaWidth,
+	resolvePrintConfig,
 	rangePieces,
 	reserveSpace,
 	sectionKind,
@@ -77,7 +78,7 @@ export interface ReadingHost {
 	 * [Stage H] A print run starts: include ink, and in which style? (one-shot export override, else
 	 * the "Include ink in PDF export" toggle / "Default export style"; consumes the override.)
 	 */
-	printOptions(): ExportOptions;
+	printOptions(path: string): ExportOptions;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -518,7 +519,8 @@ function paintPath(
 	else el.removeAttribute("opacity");
 	if (spec.multiplyLight) el.setAttribute("data-multiply", "1");
 	else el.removeAttribute("data-multiply");
-	if (spec.graphiteFilter) el.setAttribute("filter", `url(#${GRAPHITE_FILTER_ID})`);
+	const useGraphite = spec.graphiteFilter && !Platform.isIosApp;
+	if (useGraphite) el.setAttribute("filter", `url(#${GRAPHITE_FILTER_ID})`);
 	else el.removeAttribute("filter");
 	if (isCenterline(s)) {
 		el.setAttribute("fill", "none");
@@ -536,7 +538,7 @@ function paintPath(
 		if (isCenterline(s)) el.style.stroke = color;
 		else el.style.fill = color;
 	}
-	return spec.graphiteFilter;
+	return useGraphite;
 }
 
 /** Remove our drawing from a section element. */
@@ -551,8 +553,8 @@ function clearSection(el: HTMLElement): void {
 }
 
 /**
- * Room below a section for its ink: a bottom margin (collapses with the paragraph gap), or for the
- * note's last section (`room`) an empty in-flow spacer block of that height inside the section
+ * Room below a section for its ink: a bottom margin (collapses with the paragraph gap), or for print and
+ * the note's last section (`room`) an empty in-flow spacer block of that height inside the section
  * (Stage I). In print a margin adjoining a page break is truncated, and Chromium moves a block
  * with a large bottom padding to the next page whole, so a spacer is the only form that keeps the
  * last line where it is and lets the drawing below the end of the note flow onto further pages.
@@ -591,12 +593,23 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 	const texts: { s: Stroke; line: number; pieces: { line: number; from: number; to: number }[] }[] = [];
 	for (const s of strokes) {
 		if (s.points.length === 0 && !s.text) continue;
-		if (lay.drawnIds?.has(s.id)) continue;
+		if ((!s.text || s.tool !== "highlighter") && lay.drawnIds?.has(s.id)) continue;
 		const line = resolveLine(s, lines);
 		if (s.text && s.tool === "highlighter") {
 			const endLine = Math.min(lines.length - 1, Math.max(line, line + s.text.endLine - s.anchor.line));
-			const pieces = rangePieces(lines, line, s.text.ch, endLine, s.text.endCh).filter((p) => p.line >= lineStart && p.line <= lineEnd);
-			const owner = line >= range.from && line <= range.to;
+			// A single highlight can cover several Markdown blocks. Deduplicate each
+			// source row independently, reserving the fallback path for its owner.
+			if (range.from > endLine || range.to < line) continue;
+			const pieces = rangePieces(
+				lines, Math.max(line, lineStart), line < lineStart ? 0 : s.text.ch,
+				Math.min(endLine, lineEnd), endLine > lineEnd ? Infinity : s.text.endCh,
+			).filter(p => {
+				const key = "highlight:" + p.line + ":" + s.id;
+				if (lay.drawnIds?.has(key)) return false;
+				lay.drawnIds?.add(key);
+				return true;
+			});
+			const owner = line >= range.from && line <= range.to && !lay.drawnIds?.has(s.id);
 			if (pieces.length > 0 || owner) {
 				texts.push({ s, line, pieces });
 				if (owner) lay.drawnIds?.add(s.id);
@@ -808,7 +821,7 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 			return drawn;
 		}
 	}
-	setGap(el, roomPx, atEnd, height, sy);
+	setGap(el, roomPx, atEnd || lay.print, height, sy);
 	return drawn;
 }
 
@@ -1075,7 +1088,7 @@ export class ReadingInk {
 		if (this.printedRoots.has(printRoot)) return;
 		this.printedRoots.add(printRoot);
 		// [Stage H] one-shot export override, else the toggle / default style
-		const { include: withInk, style } = this.host.printOptions();
+		const { include: withInk, style } = this.host.printOptions(path);
 		// Document style first (synchronously, even without ink): everything measured below — block
 		// heights, line marks, character rects — is measured against the document-style text.
 		this.applyStyle(el, style);
@@ -1089,14 +1102,13 @@ export class ReadingInk {
 			if (others.length > 0) await withTimeout(Promise.all(others), 8000);
 			const file = this.host.app.vault.getAbstractFileByPath(path);
 			if (!(file instanceof TFile)) return;
-			const [text, loaded] = await Promise.all([this.host.app.vault.cachedRead(file), this.host.store.load(path)]);
-			const ink: InkFile = withInk ? loaded : { ...loaded, strokes: [] };
+			const [text, ink] = await Promise.all([this.host.app.vault.cachedRead(file), this.host.store.load(path)]);
 			const { paperTemplate, includePaperInPdf } = this.paperOptions();
 			const printPaper = paperTemplate !== "none" && includePaperInPdf;
 			if (isEmptyInk(ink) && !printPaper) return;
 			await waitImages(el, 4000);
 			const rawCfg = this.exportSettings();
-			const cfg = rawCfg ?? pageGuidePrintConfig(this.host.getSettings().pageGuide);
+			const cfg = resolvePrintConfig(rawCfg, pageGuidePrintConfig(this.host.getSettings().pageGuide));
 			// The export lays the note out in a hidden (1 px wide) window; measure at the printed
 			// width so blocks wrap as they will on paper. Restored right after measuring.
 			const page = el.parentElement;

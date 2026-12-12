@@ -77,7 +77,8 @@ export class PinchActivation {
 		if (!this.active) {
 			if (Math.abs(distance / this.baseline - 1) < this.threshold) return 1;
 			this.active = true;
-			this.baseline = distance;
+			// Remove only the deadband. A fast first move can already be well beyond it.
+			this.baseline *= distance > this.baseline ? 1 + this.threshold : 1 - this.threshold;
 		}
 		return distance / this.baseline;
 	}
@@ -99,7 +100,7 @@ export function fitPageZoom(viewportWidth: number, sheetWidth: number, marginPx 
 	if (!Number.isFinite(viewportWidth) || !Number.isFinite(sheetWidth) || viewportWidth <= 0 || sheetWidth <= 0) {
 		return 1;
 	}
-	return clampZoom((viewportWidth - Math.max(0, marginPx)) / sheetWidth);
+	return clampZoom(Math.max(ZOOM_MIN, (viewportWidth - Math.max(0, marginPx)) / sheetWidth));
 }
 
 export interface ZoomSizerMarginOptions {
@@ -125,6 +126,16 @@ export function zoomedSizerMarginLeft(opts: ZoomSizerMarginOptions): number {
 	const scaledWidth = baseWidth * zoom;
 	if (scaledWidth >= innerWidth) return 0;
 	return (innerWidth - scaledWidth) / 2;
+}
+
+/**
+ * Negative horizontal `margin-right` (CSS px) when zoomed out (`zoom < 1`) so `.cm-sizer`'s
+ * untransformed layout box does not extend past its scaled visual width and create phantom
+ * horizontal scrollbars that push the centered paper off-center.
+ */
+export function zoomedSizerMarginRight(baseWidth: number, zoom: number): number {
+	if (!Number.isFinite(baseWidth) || !Number.isFinite(zoom) || baseWidth <= 0 || zoom >= 1 || zoom <= 0) return 0;
+	return -Math.round(baseWidth * (1 - zoom) * 10) / 10;
 }
 
 export interface ZoomSpacerSizeOptions {

@@ -376,6 +376,16 @@ describe("InkPagesPlugin settings lifecycle", () => {
 	});
 });
 
+it("lists Scribble to erase only under Gestures", () => {
+	const h = createHarness();
+	const tab = new InkPagesSettingTab(h.app, h.plugin);
+	const groups = tab.getSettingDefinitions().flatMap(group =>
+		"type" in group && group.type === "group" && group.items?.some(item => "name" in item && item.name === "Scribble to erase")
+			? [group.heading] : [],
+	);
+	expect(groups).toEqual(["Gestures"]);
+});
+
 describe("InkPagesSettingTab mathAutoDelayMs clamping", () => {
 	it("ignores blank/invalid inputs and clamps/rounds numeric values", () => {
 		const h = createHarness();

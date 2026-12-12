@@ -546,8 +546,11 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(h.getSettings().penFeel).toBe("calligraphy");
 	});
 
-	it("provides decluttered Pen options, working width slider controls, no toolbar favorites, and color menu", () => {
+	it("provides decluttered Pen options, transient width slider drag, configurable selected pens without colorwheel", () => {
 		const h = createHarness({ isMobile: true });
+		// No rainbow colorwheel button on the toolbar bar.
+		expect(h.visibleButtons().find((b) => b.hasClass("pl-color-picker-btn"))).toBeUndefined();
+
 		const penBtn = h.visibleButtons().find((b) => b.dataset.tool === "pen")!;
 		clickEl(penBtn); // open Pen popover
 		const pop = h.popover();
@@ -555,6 +558,7 @@ describe("InkToolbar UX (issue #13)", () => {
 		const labels = pop!.findAll(() => true).map((el) => el.textContent);
 		expect(labels).not.toContain("Marker");
 		expect(labels).not.toContain("Formula mode (auto LaTeX)");
+		expect(pop!.findAll((el) => el.hasClass("pl-color-picker-btn"))).toHaveLength(0);
 
 		// Step width with + button and confirm width updates cleanly.
 		const plusStep = pop!.findAll((el) => el.getAttribute("aria-label") === "Increase stroke width")[0];
@@ -563,10 +567,103 @@ describe("InkToolbar UX (issue #13)", () => {
 		clickEl(plusStep);
 		expect(h.getSettings().penWidths.thin).toBeCloseTo(beforeW + 0.2, 1);
 
-		// Favorites are not rendered in the toolbar capsule.
-		expect(h.visibleButtons().find((b) => b.hasClass("pl-fav-add"))).toBeUndefined();
-		expect(h.visibleButtons().filter((b) => b.hasClass("pl-fav-slot"))).toHaveLength(0);
-		clickEl(penBtn); // close Pen popover
+		// Dragging the width slider keeps changes transient until pointerup.
+		const track = pop!.findAll((el) => el.hasClass("pl-slider-track"))[0];
+		expect(track).toBeDefined();
+		const widthBeforeDrag = h.getSettings().penWidths.thin;
+		track.dispatchEvent({
+			type: "pointerdown",
+			pointerId: 5,
+			pointerType: "pen",
+			button: 0,
+			clientX: 20,
+			clientY: 10,
+			preventDefault() {},
+			stopPropagation() {},
+		});
+		track.dispatchEvent({
+			type: "pointermove",
+			pointerId: 5,
+			pointerType: "pen",
+			button: 0,
+			clientX: 30,
+			clientY: 10,
+			preventDefault() {},
+			stopPropagation() {},
+		});
+		// Still uncommitted while dragging.
+		expect(h.getSettings().penWidths.thin).toBeCloseTo(widthBeforeDrag, 1);
+		track.dispatchEvent({
+			type: "pointerup",
+			pointerId: 5,
+			pointerType: "pen",
+			button: 0,
+			clientX: 30,
+			clientY: 10,
+			preventDefault() {},
+			stopPropagation() {},
+		});
+		expect(h.getSettings().penWidths.thin).not.toBeCloseTo(widthBeforeDrag, 1);
+
+		// Tapping the already-selected Pen preset opens the color menu directly (no colorwheel button needed).
+		const activePreset = h.visibleButtons().find((b) => b.hasClass("pl-variant") && b.hasClass("is-active"))!;
+		expect(activePreset).toBeDefined();
+		clickEl(activePreset);
+		const colorPop = h.popover();
+		expect(colorPop).not.toBeNull();
+		expect(colorPop!.hasClass("pl-popover-color")).toBe(true);
+		const skyBtn = colorPop!.findAll((el) => el.getAttribute("aria-label") === "Sky")[0];
+		expect(skyBtn).toBeDefined();
+		clickEl(skyBtn);
+		expect(h.getSettings().penColor).toBe("#0EA5E9");
+		expect(h.popover()).toBeNull();
+
+		// Favorites live directly in the main toolbar: first tap selects it, second tap (while selected) configures its color!
+		const favSlots = h.visibleButtons().filter((b) => b.hasClass("pl-fav-slot"));
+		expect(favSlots).toHaveLength(4);
+		clickEl(favSlots[1]); // select 2nd favorite (Fountain, Blue)
+		expect(h.getSettings().penColor).toBe("#03468F");
+		expect(h.popover()).toBeNull();
+
+		// Tap 2nd favorite again while selected -> opens favorite color/settings popover.
+		clickEl(h.visibleButtons().filter((b) => b.hasClass("pl-fav-slot"))[1]);
+		const favPop = h.popover();
+		expect(favPop).not.toBeNull();
+		expect(favPop!.hasClass("pl-popover-favorite")).toBe(true);
+		const emeraldBtn = favPop!.findAll((el) => el.getAttribute("aria-label") === "Emerald")[0];
+		expect(emeraldBtn).toBeDefined();
+		clickEl(emeraldBtn);
+		expect(h.getSettings().penColor).toBe("#10B981");
+		expect(h.getSettings().penFavorites[1].color).toBe("#10B981");
+		expect(h.popover()).toBeNull();
+
+		// Pinning current pen via + still works.
+		const addFavBtn = h.visibleButtons().find((b) => b.hasClass("pl-fav-add"));
+		expect(addFavBtn).toBeDefined();
+		clickEl(addFavBtn!);
+		expect(h.getSettings().penFavorites.some((f) => f.color === "#10B981")).toBe(true);
+	});
+
+	it.each(["pointercancel", "lostpointercapture"])("rolls back a width preview on %s", (end) => {
+		const h = createHarness({ isMobile: true });
+		clickEl(h.visibleButtons().find(b => b.dataset.tool === "pen")!);
+		const track = h.popover()!.findAll(el => el.hasClass("pl-slider-track"))[0];
+		const start = h.getSettings().penWidths.thin;
+		const dispatch = (type: string, pointerId: number) => track.dispatchEvent({
+			type, pointerId, pointerType: "pen", button: 0, clientX: 30, clientY: 10,
+			preventDefault() {}, stopPropagation() {},
+		});
+		dispatch("pointerdown", 7);
+		expect(Number(track.getAttribute("aria-valuenow"))).not.toBe(start);
+		dispatch("pointerdown", 8);
+		dispatch("pointerup", 8);
+		dispatch(end, 7);
+		expect(h.getSettings().penWidths.thin).toBe(start);
+		expect(Number(track.getAttribute("aria-valuenow"))).toBe(start);
+	});
+
+	it("edits a selected color slot with a second tap", () => {
+		const h = createHarness({ isMobile: true });
 		expect(h.popover()).toBeNull();
 
 		// Color wheel trigger is gone; tapping a color twice opens the color popover and updates that swatch slot.

@@ -4,15 +4,17 @@
  * zoomed) and reports how far each stroke moved relative to its character, in unzoomed CSS px.
  *
  *   npx esbuild scripts/zoom-check/harness.ts --bundle --outfile=scripts/zoom-check/harness.js \
- *     --alias:obsidian=./scripts/zoom-check/obsidian-shim.ts --servedir=scripts/zoom-check
+ *     --alias:obsidian=./scripts/zoom-check/obsidian-shim.ts --servedir=.
+ *   Open /scripts/zoom-check/index.html?pages for the two-page print test.
  */
 import { EditorState, StateEffect } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
 import { InkView, inkExtension, type InkHost } from "../../src/inkView";
 import { InkStore, type InkAdapter } from "../../src/store";
 import { DEFAULT_SYNCED, defaultLocal, type PencilSettings } from "../../src/settings";
-import type { Stroke } from "../../src/model";
-import { editorInfoField } from "obsidian";
+import { ReadingInk } from "../../src/readingView";
+import { hashLine, type Stroke } from "../../src/model";
+import { TFile, editorInfoField } from "obsidian";
 
 // ---- Obsidian DOM helpers ---------------------------------------------------------------------
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -69,7 +71,8 @@ for (let i = 0; i < 260; i++) {
 		lines.push(Array.from({ length: n }, (_, k) => words[(i + k) % words.length]).join(" ") + ` (${i})`);
 	}
 }
-const docText = lines.join("\n");
+const checkPages = new URLSearchParams(location.search).has("pages");
+const docText = checkPages ? "Rechnung" + "\n".repeat(54) + "Ergebnis: 12,5 mA" : lines.join("\n");
 
 class MemAdapter implements InkAdapter {
 	files = new Map<string, string>();
@@ -451,4 +454,66 @@ async function run(): Promise<void> {
 	(window as Any).zoomCheckDone = { worst, log };
 }
 
-run().catch((e) => say("ERROR " + (e?.stack ?? e)));
+/** Open index.html?pages for the editor → reading → PDF regression check. */
+async function runPages(): Promise<void> {
+	await sleep(300);
+	const path = "Test.md";
+	await store.load(path);
+	const anchor = { line: 0, hash: hashLine("Rechnung") };
+	const add = (stroke: Stroke) => store.addStroke(path, stroke);
+	add({ id: "cross", anchor, tool: "pen", size: 4, color: "#cc0000", points: [[90, 80, 0.5], [90, 1200, 0.5]] });
+	add({ id: "mark", anchor, tool: "highlighter", size: 12, color: "#FFF01F", points: [],
+		text: { ch: 0, endLine: 54, endCh: 8 } });
+	const r = view.contentDOM.getBoundingClientRect();
+	await pen([[r.left + 120, r.top + 55], [r.left + 140, r.top + 70], [r.left + 180, r.top + 43]]);
+	const finger = new Touch({ identifier: 1, target: view.contentDOM, clientX: 120, clientY: 210 });
+	const free = ["touchstart", "touchmove", "touchend"].every(type =>
+		view.contentDOM.dispatchEvent(new TouchEvent(type, {
+			touches: type === "touchend" ? [] : [finger], changedTouches: [finger], bubbles: true, cancelable: true,
+		})));
+	view.scrollDOM.scrollTop = 90;
+	await sleep(120);
+	const file = Object.assign(new TFile(), { path, extension: "md" });
+	const sections = [0, 54].map(line => ({ type: "paragraph", position: { start: { line }, end: { line } } }));
+	const reading = new ReadingInk({
+		...host,
+		app: {
+			vault: { getAbstractFileByPath: () => file, cachedRead: () => docText, getConfig: () => ({ includeName: false }) },
+			metadataCache: { getFileCache: () => ({ sections }) },
+			workspace: { on: () => {}, onLayoutReady: () => {} },
+		},
+		printOptions: () => ({ include: true, style: "themed" }),
+	} as Any);
+	let processSection!: (el: HTMLElement, ctx: Any) => Promise<void> | void;
+	reading.install({ registerMarkdownPostProcessor: (fn: typeof processSection) => { processSection = fn; },
+		register: () => {}, registerEvent: () => {} } as Any);
+	const style = document.head.appendChild(document.createElement("style"));
+	style.textContent = "@page{size:A4;margin:1cm} .markdown-preview-view{width:718px;line-height:24px} p{margin:0} @media print{body > :not(.print){display:none!important} body{print-color-adjust:exact}}";
+	const makePane = (cls: string) => {
+		const root = document.body.appendChild(document.createElement("div"));
+		root.className = cls;
+		const pane = root.appendChild(document.createElement("div"));
+		pane.className = "markdown-preview-view";
+		for (const section of sections) {
+			const block = pane.appendChild(document.createElement("div"));
+			block.appendChild(document.createElement("p")).textContent = view.state.doc.line(section.position.start.line + 1).text;
+		}
+		return pane;
+	};
+	const pane = makePane("reading");
+	const paper = makePane("print");
+	for (const [i, el] of Array.from(pane.children).entries()) {
+		const line = sections[i].position.start.line;
+		await processSection(el as HTMLElement, { sourcePath: path, addChild: () => {},
+			getSectionInfo: () => ({ text: docText, lineStart: line, lineEnd: line }) });
+	}
+	await processSection(paper, { sourcePath: path, getSectionInfo: () => null, promises: [] });
+	await sleep(120);
+	const counts = [view.dom, pane, paper].map(el => el.querySelectorAll(".pl-pen path").length);
+	const marks = [pane, paper].map(el => el.querySelectorAll(".pl-hl path").length);
+	const cut = paper.querySelector(".pl-reading-room-slice path")?.getAttribute("transform");
+	const ok = free && view.scrollDOM.scrollTop > 0 && counts.join() === "2,2,3" && marks.join() === "2,2" && cut === "translate(0 -1044)";
+	say([ok ? "PASS" : "FAIL", "finger", free, "scroll", view.scrollDOM.scrollTop, "paths", counts, "highlights", marks, "cut", cut].join(" "));
+}
+
+(checkPages ? runPages() : run()).catch((e) => say("ERROR " + (e?.stack ?? e)));

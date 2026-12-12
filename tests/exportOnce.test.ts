@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import type { App } from "obsidian";
+import { PdfExporter } from "../src/exportPdf";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DIALOG_MS, PRINT_GRACE_MS, arm, dialogClosed, otherDialog, pending, take } from "../src/exportOnce";
 
 const ON = { include: true, style: "themed" } as const;
@@ -64,5 +66,53 @@ describe("one-shot PDF export override (Stage H)", () => {
 	it("an expired style override falls back to the default style", () => {
 		const o = dialogClosed(arm({ style: "document" }, 0), 1000);
 		expect(take(o, ON, 2000 + PRINT_GRACE_MS).style).toBe("themed");
+	});
+});
+
+describe("PDF command lifecycle", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
+	});
+
+	function setup(executeCommandById: () => boolean) {
+		vi.useFakeTimers();
+		vi.stubGlobal("window", { setTimeout, clearTimeout });
+		vi.stubGlobal("activeDocument", { body: { children: [] } });
+		const disconnect = vi.fn();
+		vi.stubGlobal("MutationObserver", class {
+			observe() {}
+			disconnect = disconnect;
+		});
+		const view = { file: { path: "Rechnung.md" } };
+		const exporter = new PdfExporter({
+			workspace: { getActiveViewOfType: () => view },
+			commands: { findCommand: () => true, executeCommandById },
+		} as unknown as App, () => ON);
+		return { exporter, disconnect };
+	}
+
+	it("does not apply the override to a different note printing in parallel", () => {
+		const { exporter } = setup(() => true);
+		expect(exporter.run(OFF)).toBe(true);
+		expect(exporter.takeOptions("Other.md")).toEqual(ON);
+		expect(exporter.takeOptions("Rechnung.md")).toEqual(OFF);
+		expect(exporter.takeOptions("Rechnung.md")).toEqual(ON);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("disarms immediately if Obsidian declines the command", () => {
+		const { exporter, disconnect } = setup(() => false);
+		expect(exporter.run(OFF)).toBe(false);
+		expect(exporter.armed).toBeNull();
+		expect(disconnect).toHaveBeenCalledOnce();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("cleans up after command exceptions", () => {
+		const { exporter, disconnect } = setup(() => { throw new Error("cancel"); });
+		expect(() => exporter.run(OFF)).toThrow("cancel");
+		expect(exporter.armed).toBeNull();
+		expect(disconnect).toHaveBeenCalledOnce();
 	});
 });

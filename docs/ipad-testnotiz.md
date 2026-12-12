@@ -12,6 +12,12 @@ Schreibe mit dem Apple Pencil die Nebenrechnung unter diesen Absatz und zeichne 
 
 Ergebnis der Rechnung: 12,5 mA.
 
+## Zoom und Fingergesten
+
+Setze das Wort **Ergebnis** aus der Rechnung zwischen zwei Fingerspitzen und ziehe sie zügig auseinander. Verschiebe dabei beide Finger ein Stück nach oben. Beobachte, ob das Wort zwischen den Fingern bleibt, solange noch Platz zum Scrollen ist. Zoome bis 300 % und ziehe die Finger wieder zusammen. Der Zoom sollte bei der ersten Gegenbewegung reagieren.
+
+Scrolle mitten in die Notiz und tippe in der Zoom-Anzeige auf **100%**. Dieselbe Zeile sollte in der Fenstermitte bleiben. Prüfe bei 50 %, ob die Seite mittig sitzt. Zeichne einen kurzen Strich, scrolle sofort mit einem Finger und tippe dann kurz mit zwei Fingern für Rückgängig. Ein Drei-Finger-Tipp sollte genau diesen Strich wiederherstellen.
+
 ## Textumbruch
 
 Markiere mit dem Textmarker im folgenden Absatz die Wörter „dieselben Wörter“. Drehe das iPad oder ändere die Fensterbreite, sodass der Absatz anders umbricht. Prüfe, ob die Markierung an denselben Wörtern bleibt und die Skizze neben der vorgesehenen Textstelle erscheint.
@@ -31,3 +37,9 @@ Halte beim Test Obsidian- und iPadOS-Version, Seiteneinstellungen und die betrof
 Tippe mit einem Finger neben die Rechnung und gib „12,5 mA“ ein. Tippe das Feld erneut an, ändere den Wert und verschiebe es am Griff unter dem Text. Zeichne mit dem Pencil neben dem Feld und scrolle direkt danach mit einem Finger. Setze auf dem zweiten Blatt ein weiteres Feld. Öffne die Notiz erneut und vergleiche die Positionen im Editor, im Lesemodus und in der exportierten PDF.
 
 Öffne das ⋯-Menü der Notiz und wähle **Disable Ink Pages for this note**. Tippe in die Notiz und bearbeite sie im Obsidian-Editor. Öffne eine andere Notiz und prüfe, ob Ink Pages dort weiter aktiv ist. Kehre zur Testnotiz zurück und wähle **Enable Ink Pages for this note**. Zeichnungen und Textfelder sollen wieder erscheinen.
+
+## Notizwechsel und Rückgängig
+
+Öffne im selben Tab erst diese Notiz und dann eine zweite. Wechsle einmal während der Formelerkennung und einmal bei sichtbarer LaTeX-Vorschau. Die zweite Notiz muss ohne Formelleiste und ohne Übernahme der vorherigen Striche starten. Kehre sofort zurück und prüfe, ob eine verspätete Antwort die Leiste erneut öffnet.
+
+Schreibe im Markdown-Modus einen Satz. Tippe bei aktivem **Tap empty space to type** unter den Satz und zeichne dort, ohne Text einzugeben. Einmal **Cmd+Z** soll die letzte Texteingabe zurücknehmen. **Cmd+Shift+Z** soll sie ohne zusätzliche Leerzeilen wiederherstellen.

@@ -33,6 +33,7 @@ export class TapGate {
 	}
 
 	down(pointerType: string, id: number, x: number, y: number): void {
+		if (!TapGate.firesOnUp(pointerType)) this.firedAt = -Infinity;
 		this.press = TapGate.firesOnUp(pointerType) ? { id, x, y, max: 0 } : null;
 	}
 

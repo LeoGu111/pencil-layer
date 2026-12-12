@@ -18,6 +18,16 @@ describe("TapGate (Pencil taps on toolbar buttons)", () => {
 		expect(g.click(1000 + CLICK_DEDUP_MS + 1)).toBe(true);
 	});
 
+	it.each(["touch", "mouse"])("accepts a new %s press immediately after a Pencil tap on the same button", (type) => {
+		const gate = new TapGate();
+		gate.down("pen", 1, 0, 0);
+		expect(gate.up(1, 0, 0, 100)).toBe(true);
+		expect(gate.click(105)).toBe(false);
+		gate.down(type, 2, 0, 0);
+		expect(gate.up(2, 0, 0, 130)).toBe(false);
+		expect(gate.click(135)).toBe(true);
+	});
+
 	it("a pen press that slides away is not a tap", () => {
 		const g = new TapGate();
 		g.down("pen", 1, 0, 0);

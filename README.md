@@ -193,6 +193,10 @@ Tap the **Ruler** button (ruler icon) to activate the straight ruler (`Lineal`),
 - **Lineal & Geodreieck:** Draw near an edge to snap straight strokes cleanly along it (strokes can extend past either end). Drag the guide body or center grip to move it, drag the rotation handle or use two fingers to rotate (with magnetic angle snapping), or pick `0°`, `30°`, `45°`, `90°`, or `±5° / ±15°` steps in the popover.
 - **Zirkel (Compass):** Drag the center grip to move, drag the outer grip (or pick `S / M / L / XL` in the popover) to set the radius, and draw near the ring to snap circular arcs.
 
+### Pen favorites
+
+Tap a favorite to recall its width, color and pen feel. Tap the selected favorite again to edit it. Use **+** to save the current pen. The toolbar holds up to four favorites. To change one color in the strip, tap the active swatch and choose a new color.
+
 ### Scribble to erase and Pencil gestures
 
 - **Scribble to erase** (on by default): scribble quickly back and forth over strokes to erase them. It is conservative: a stroke is erased only when about half of it is scribbled over, and outlines around shading or axes running through it are kept. While you scribble, the strokes about to be erased fade. If nothing qualifies, the scribble stays as ink. One scribble is one undo step.
@@ -312,6 +316,7 @@ All commands are in the command palette, and none has a default hotkey. You can 
 | Thin / Dashed / Thick width (px) | 1.6 / 1.6 / 2.7 | Synced | Widths of the pen presets, used for new strokes. |
 | Snap to shape | On | Synced | Draw and hold to snap to a shape. |
 | Hold delay (ms) | 500 | Synced | How long to hold still before snapping (200–1500). |
+| Scribble to erase | On | Synced | Scribble over strokes to erase them. |
 | Double-tap with the Pencil tip | Off (On on iOS) | Synced | Two quick pen-tip taps trigger the configured double-tap action. |
 | Double-tap action | Toggle eraser | Synced | Toggle eraser, Previous tool, Toggle tool palette, or Undo ink. |
 | Apple Pencil Pro squeeze action | Toggle tool palette | Synced | Action when a bridged squeeze event arrives from the host. |
@@ -322,7 +327,6 @@ All commands are in the command palette, and none has a default hotkey. You can 
 | LaTeX delimiters | Auto | This device | Auto (`$$` for fractions/roots/integrals, `$` inline), Inline (`$...$`), or Block (`$$...$$`). |
 | Formula recognizer | Built-in offline recognizer | This device | Built-in offline recognizer, Gemini Vision API, or OpenAI Vision API. |
 | Vision API key | Empty | This device | Optional per-device API key for Vision-LLM formula recognition. |
-| Scribble to erase | On | Synced | Scribble over strokes to erase them. |
 | Eraser | Whole stroke | This device | Whole stroke or Precise. |
 | Precise eraser size | Medium | This device | Small, Medium or Large. |
 | Erase highlighter only | Off | This device | The eraser skips pen ink. |

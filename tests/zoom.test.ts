@@ -13,6 +13,7 @@ import {
 	wheelZoomFactor,
 	zoomSpacerSize,
 	zoomedSizerMarginLeft,
+	zoomedSizerMarginRight,
 } from "../src/zoom";
 
 describe("zoom helpers", () => {
@@ -41,10 +42,10 @@ describe("zoom helpers", () => {
 		const act = new PinchActivation(200, 0.03);
 		expect(act.ratio(204)).toBe(1);
 		expect(act.active).toBe(false);
-		// Crossing 3% rebases cleanly at 1.0 with no jump.
-		expect(act.ratio(210)).toBe(1);
+		// The same finger spacing gives the same zoom even if the first move is coalesced.
+		expect(act.ratio(210)).toBeCloseTo(210 / 206, 5);
 		expect(act.active).toBe(true);
-		expect(act.ratio(315)).toBeCloseTo(1.5, 5);
+		expect(act.ratio(315)).toBeCloseTo(new PinchActivation(200, 0.03).ratio(315), 5);
 	});
 
 	it("computes geometry and wheel factors cleanly", () => {
@@ -91,6 +92,14 @@ describe("zoom helpers", () => {
 		).toBe(0);
 	});
 
+	it("computes negative margin-right when zoomed out so layout box never overflows centered paper", () => {
+		expect(zoomedSizerMarginRight(780, 0.5)).toBe(-390);
+		expect(zoomedSizerMarginRight(700, 0.75)).toBe(-175);
+		expect(zoomedSizerMarginRight(700, 1)).toBe(0);
+		expect(zoomedSizerMarginRight(700, 1.5)).toBe(0);
+		expect(zoomedSizerMarginRight(0, 0.5)).toBe(0);
+	});
+
 	it("computes zoom spacer dimensions covering the full zoomed page width", () => {
 		const spacer = zoomSpacerSize({
 			offsetLeft: 32,
@@ -117,6 +126,7 @@ describe("zoom helpers", () => {
 		expect(fitPageZoom(1000, 500, -20)).toBe(2);
 		// Clamps to [ZOOM_MIN, ZOOM_MAX]
 		expect(fitPageZoom(100, 1000, 0)).toBe(ZOOM_MIN);
+		expect(fitPageZoom(28, 800)).toBe(ZOOM_MIN);
 		expect(fitPageZoom(5000, 500, 0)).toBe(ZOOM_MAX);
 		// Invalid inputs return 1
 		expect(fitPageZoom(0, 800)).toBe(1);

@@ -1,4 +1,5 @@
-import { EditorState, type TransactionSpec } from "@codemirror/state";
+import { history, undoDepth, undo, redo } from "@codemirror/commands";
+import { EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import type { EditorView, ViewUpdate } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SYNCED, defaultLocal } from "../src/settings";
@@ -95,14 +96,14 @@ describe("TapToTypeController", () => {
 	});
 
 	function makeController(tapToType: boolean, initialText = "Hello", usesTextBoxes = false) {
-		let state = EditorState.create({ doc: initialText });
+		let state = EditorState.create({ doc: initialText, extensions: [history()] });
 		const contentDOM = Object.assign(new EventTarget(), {
 			contains: () => false,
 		});
 		const scrollDOM = new EventTarget();
 		let ctrl!: TapToTypeController;
-		const dispatch = vi.fn((spec: TransactionSpec) => {
-			const tr = state.update(spec);
+		const dispatch = vi.fn((spec: TransactionSpec | Transaction) => {
+			const tr = spec instanceof Transaction ? spec : state.update(spec);
 			const prevState = state;
 			state = tr.state;
 			ctrl.onViewUpdate({
@@ -219,6 +220,21 @@ describe("TapToTypeController", () => {
 		expect(getDoc()).not.toBe("Hello");
 		contentDOM.dispatchEvent(new Event("blur"));
 		expect(getDoc()).toBe("Hello");
+	});
+
+	it("keeps unused tap padding out of Markdown undo and redo", () => {
+		const { ctrl, view, tapAt, dispatch, getDoc, contentDOM } = makeController(true, "Result");
+		dispatch({ changes: { from: 6, insert: ": 12.5 mA" }, userEvent: "input.type" });
+		tapAt(160, 144);
+		ctrl.cleanupUnusedPadding();
+		tapAt(100, 96);
+		contentDOM.dispatchEvent(new Event("blur"));
+		expect(getDoc()).toBe("Result: 12.5 mA");
+		expect(undoDepth(view.state)).toBe(1);
+		expect(undo(view)).toBe(true);
+		expect(getDoc()).toBe("Result");
+		expect(redo(view)).toBe(true);
+		expect(getDoc()).toBe("Result: 12.5 mA");
 	});
 
 	it("keeps padding when the user actually types text at the tapped spot", () => {

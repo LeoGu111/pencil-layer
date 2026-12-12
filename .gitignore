@@ -3,3 +3,5 @@ main.js
 data.json
 test-vault/
 .claude/
+scripts/zoom-check/harness.js
+dist/

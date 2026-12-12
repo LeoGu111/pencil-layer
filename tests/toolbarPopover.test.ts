@@ -560,6 +560,34 @@ describe("toolbar popover outside dismissal", () => {
 		expect(addStroke).toHaveBeenCalledOnce();
 	});
 
+	it("lets Apple Pencil draw immediately on the very first stroke when dismissing a Pen popover (no wasted first tap)", () => {
+		const { leafEl, contentDOM, addStroke, dispatchPointer, openPopoverButton } = setupScene({
+			tool: "pen",
+			mouseDraws: false,
+		});
+
+		// Tap active Pen tool to open Pen popover (e.g. after switching pen feel or width).
+		openPopoverButton("Pen");
+		expect(leafEl.querySelector(".pl-popover-pen")).not.toBeNull();
+
+		// Starting an Apple Pencil stroke on the note closes the Pen popover AND draws immediately!
+		dispatchPointer(contentDOM, "pointerdown", { pointerType: "pen", pointerId: 9, clientX: 30, clientY: 40 });
+		expect(leafEl.querySelector(".pl-popover")).toBeNull();
+		dispatchPointer(contentDOM, "pointermove", { pointerType: "pen", pointerId: 9, clientX: 95, clientY: 45 });
+		dispatchPointer(contentDOM, "pointerup", { pointerType: "pen", pointerId: 9, clientX: 95, clientY: 45 });
+		expect(addStroke).toHaveBeenCalledOnce();
+	});
+
+	it("allows native finger scrolling when a narrow pane cannot fit the toolbar", () => {
+		const { leafEl } = setupScene({ tool: "pen", mouseDraws: true });
+		const bar = leafEl.querySelector(".pl-capsule")!;
+		const move = () => bar.dispatchEvent(new FakeDomEvent("touchmove", { cancelable: true }));
+		Object.assign(bar, { clientWidth: 480, scrollWidth: 480, clientHeight: 44, scrollHeight: 44 });
+		expect(move()).toBe(false);
+		Object.assign(bar, { scrollWidth: 920, scrollHeight: 920 });
+		expect(move()).toBe(true);
+	});
+
 	it("closes popover on touch start outside without blocking native finger scroll", () => {
 		const { leafEl, contentDOM, addStroke, dispatchPointer, openPopoverButton } = setupScene({
 			tool: "pen",

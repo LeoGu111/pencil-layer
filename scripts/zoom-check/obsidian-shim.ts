@@ -21,6 +21,13 @@ export class Plugin {}
 export class MarkdownRenderChild {}
 export const normalizePath = (p: string): string => p;
 export function setIcon(): void {}
+export async function loadMathJax(): Promise<void> {}
+export async function finishRenderMath(): Promise<void> {}
+export function renderMath(tex: string): HTMLElement {
+	const el = document.createElement("span");
+	el.textContent = tex;
+	return el;
+}
 export function setTooltip(): void {}
 export function requestUrl(): Promise<never> {
 	return Promise.reject(new Error("offline"));

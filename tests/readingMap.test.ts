@@ -10,6 +10,8 @@ import {
 	normalizeWs,
 	ownedRange,
 	printAreaWidth,
+	pageSpec,
+	resolvePrintConfig,
 	rangePieces,
 	reserveSpace,
 	sectionKind,
@@ -18,6 +20,15 @@ import {
 } from "../src/readingMap";
 import { hashLine, parseInkFile, resolveAnchor } from "../src/model";
 import { readFileSync } from "node:fs";
+
+it("inherits missing sheet dimensions without dropping explicit PDF options", () => {
+	const guide = { pageSize: "A3", landscape: true };
+	expect(resolvePrintConfig({ margin: "2", downscalePercent: 80 }, guide))
+		.toEqual({ ...guide, margin: "2", downscalePercent: 80 });
+	expect(resolvePrintConfig({ landscape: false }, guide)).toEqual({ pageSize: "A3", landscape: false });
+	expect(resolvePrintConfig({ pageSize: "Legal" }, guide)).toEqual({ pageSize: "Legal" });
+	expect(pageSpec(resolvePrintConfig({ pageSize: "constructor" }, null))).toEqual(pageSpec({ pageSize: "Letter" }));
+});
 
 const DOC = [
 	"# Title", // 0

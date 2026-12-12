@@ -312,10 +312,25 @@ export interface PageSpec {
 	includeName: boolean;
 }
 
+function knownPageSize(size: unknown): size is string {
+	return typeof size === "string" && Object.prototype.hasOwnProperty.call(PAGE_INCHES, size);
+}
+
+/** Keep explicit print options, filling only missing or invalid sheet geometry from the editor. */
+export function resolvePrintConfig(raw: unknown, guide: { pageSize: string; landscape: boolean } | null): Record<string, unknown> {
+	const cfg = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+	if (knownPageSize(cfg.pageSize) || !guide) return cfg;
+	return {
+		...cfg,
+		pageSize: guide.pageSize,
+		landscape: typeof cfg.landscape === "boolean" ? cfg.landscape : guide.landscape,
+	};
+}
+
 /** [Stage I] Page geometry from Obsidian's saved PDF export settings (fallback Letter, portrait, 1 cm). */
 export function pageSpec(cfg: unknown): PageSpec {
 	const c = (cfg && typeof cfg === "object" ? cfg : {}) as Record<string, unknown>;
-	const size = PAGE_INCHES[typeof c.pageSize === "string" ? c.pageSize : ""] ?? PAGE_INCHES.Letter;
+	const size = knownPageSize(c.pageSize) ? PAGE_INCHES[c.pageSize] : PAGE_INCHES.Letter;
 	const landscape = c.landscape === true;
 	const pct = typeof c.downscalePercent === "number" && Number.isFinite(c.downscalePercent) ? c.downscalePercent : 100;
 	return {

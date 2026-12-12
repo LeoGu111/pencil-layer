@@ -43,6 +43,7 @@ export interface FormulaBarHost {
 export class FormulaBarController {
 	private barEl: HTMLElement | null = null;
 	private previewSeq = 0;
+	private recognitionSeq = 0;
 	private pendingMath: PendingMath | null = null;
 	private buffer: string[] = [];
 	private timer: number | null = null;
@@ -74,6 +75,7 @@ export class FormulaBarController {
 	}
 
 	clearBar(): void {
+		this.recognitionSeq++;
 		this.previewSeq++;
 		this.pendingMath = null;
 		this.barEl?.remove();
@@ -81,17 +83,20 @@ export class FormulaBarController {
 	}
 
 	refreshForSettings(settings: PencilSettings): void {
-		if (!settings.mathMode || settings.tool !== "pen") this.clearBuffer();
+		if (this.buffer.length && (!settings.mathMode || settings.tool !== "pen")) this.clearBuffer();
 	}
 
 	recordPenStroke(strokeId: string): void {
+		this.recognitionSeq++;
+		this.pendingMath = null;
 		this.buffer.push(strokeId);
 		this.showBufferBar();
 		this.armTimer();
 	}
 
-	destroy(): void {
-		this.clearBuffer();
+	reset(): void {
+		this.cancelTimer();
+		this.buffer = [];
 		this.clearBar();
 	}
 
@@ -171,13 +176,14 @@ export class FormulaBarController {
 			controls.createSpan({ cls: "pl-math-status", text: "Recognizing formula…" });
 			this.positionBar();
 		}
+		const request = ++this.recognitionSeq;
 		const { tex: rawTex, usedVision } = await recognizeMathStrokes(overlayStrokes, box, {
 			provider: settings.mathProvider,
 			apiKey: settings.mathApiKey,
 			geminiApiKey: settings.geminiApiKey,
 			geminiModel: settings.geminiModel,
 		});
-		if (this.host.isDestroyed() || this.host.getPath() !== path || !this.host.store.isLoaded(path)) return false;
+		if (request !== this.recognitionSeq || this.host.isDestroyed() || this.host.getPath() !== path || !this.host.store.isLoaded(path)) return false;
 		if (!rawTex.trim()) {
 			this.clearBar();
 			new Notice("No formula recognized — use the lasso menu or set a Gemini API key for handwritten formulas.");
@@ -369,6 +375,7 @@ export class FormulaBarController {
 		if (this.host.openAssistant) {
 			const geminiBtn = controls.createEl("button", { cls: "pl-math-btn", text: "Gemini" });
 			onTap(geminiBtn, () => {
+				if (this.pendingMath !== pending || this.host.getPath() !== pending.path || this.host.isDestroyed()) return;
 				const ink = this.host.store.get(pending.path);
 				const ids = new Set(pending.strokeIds);
 				const src = (ink?.strokes ?? []).filter((s) => ids.has(s.id));

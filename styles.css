@@ -38,7 +38,7 @@ body.theme-dark {
 /* Room to draw past the end of the note — applied dynamically only when ink is visible. */
 .markdown-source-view.mod-cm6 .cm-content.ink-pages-content.pl-canvas-room,
 .cm-content.ink-pages-content.pl-canvas-room {
-	padding-bottom: var(--pl-canvas-pad-bottom, 0px);
+	padding-bottom: var(--pl-canvas-pad-bottom, 0px) !important;
 }
 
 .pl-zoom-spacer {
@@ -143,6 +143,22 @@ body.theme-dark {
 .pl-zoom-btn.is-active {
 	background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
 	color: var(--interactive-accent);
+}
+
+@media (pointer: coarse) {
+	.pl-zoom-badge {
+		max-width: calc(100% - 28px);
+	}
+	.pl-zoom-bar {
+		min-width: 0;
+		overflow-x: auto;
+	}
+	.pl-zoom-pill,
+	.pl-zoom-btn {
+		flex-shrink: 0;
+		min-width: 44px;
+		min-height: 44px;
+	}
 }
 
 /* ---------- Transient Canvas HUD pill (tool switch / undo / Undo-Snap) ---------- */
@@ -350,16 +366,18 @@ body.theme-dark {
 	transform: scale(var(--pl-zoom-scale, 1));
 	transform-origin: 0 0 !important;
 	align-self: flex-start !important;
-	width: var(--pl-zoom-width, auto);
-	min-width: var(--pl-zoom-width, 0);
-	max-width: var(--pl-zoom-width, none);
+	width: var(--pl-zoom-width, auto) !important;
+	min-width: var(--pl-zoom-width, 0) !important;
+	max-width: var(--pl-zoom-width, none) !important;
+	margin-bottom: var(--pl-zoom-margin-bottom, 0px) !important;
 	box-sizing: border-box !important;
 	flex-grow: 0 !important;
 	flex-shrink: 0 !important;
 }
 
 .cm-sizer.pl-zoom-target {
-	margin-right: 0 !important;
+	margin-left: var(--pl-zoom-margin-left, 0px) !important;
+	margin-right: var(--pl-zoom-margin-right, 0px) !important;
 }
 
 .ink-pages-overlay {
@@ -370,7 +388,6 @@ body.theme-dark {
 	overflow: visible;
 	pointer-events: none;
 	z-index: 5;
-	isolation: isolate;
 	user-select: none;
 	-webkit-user-select: none;
 }
@@ -503,6 +520,10 @@ body.theme-dark {
 /* Capsule: fully rounded ends (radius = thickness / 2). */
 .ink-pages-toolbar .pl-capsule {
 	display: flex;
+	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: none;
+	overscroll-behavior: contain;
 	align-items: center;
 	gap: 2px;
 	box-sizing: border-box;
@@ -515,12 +536,28 @@ body.theme-dark {
 
 .ink-pages-toolbar[data-orient="vertical"] .pl-capsule {
 	flex-direction: column;
+	overflow-x: hidden;
+	overflow-y: auto;
 	flex: 0 1 auto;
 	min-height: 0;
 	width: calc(var(--pl-btn) + 2 * var(--pl-pad) + 2px);
 	height: auto;
 	max-width: none;
 	padding: var(--pl-pad) var(--pl-pad) calc(var(--pl-pad) + 2px) var(--pl-pad);
+}
+
+.ink-pages-toolbar .pl-capsule::-webkit-scrollbar {
+	display: none;
+}
+
+/* Preserve the width controls and two swatches before scrolling the entire bar. */
+.ink-pages-toolbar .pl-capsule > .pl-options {
+	min-width: calc(3 * var(--pl-btn) + 8px + 2 * var(--pl-color));
+}
+
+.ink-pages-toolbar[data-orient="vertical"] .pl-capsule > .pl-options {
+	min-width: 0;
+	min-height: calc(3 * var(--pl-btn) + 8px + 2 * var(--pl-color));
 }
 
 /* Collapsed (Stage M: tap the grip): grip, undo/redo, tools and ⋯ (options strip hidden). */
@@ -843,6 +880,59 @@ body.theme-dark {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 4px;
+}
+
+/* Favorite pen slots & save trigger directly in toolbar capsule */
+.ink-pages-toolbar .pl-favorites {
+	gap: 1px;
+}
+
+.ink-pages-toolbar .pl-fav-slot {
+	width: calc(var(--pl-btn) - 4px);
+	min-width: calc(var(--pl-btn) - 4px);
+	height: var(--pl-btn);
+}
+
+.ink-pages-toolbar[data-orient="vertical"] .pl-fav-slot {
+	width: var(--pl-btn);
+	min-width: var(--pl-btn);
+	height: calc(var(--pl-btn) - 4px);
+}
+
+.ink-pages-toolbar .pl-fav-slot-dot {
+	display: block;
+	border-radius: 50%;
+	box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.35);
+	transition: transform 0.14s var(--pl-ease-spring), box-shadow 0.14s ease;
+}
+
+.ink-pages-toolbar .pl-fav-slot.is-active {
+	background: var(--pl-tint);
+}
+
+.ink-pages-toolbar .pl-fav-slot.is-active .pl-fav-slot-dot {
+	box-shadow:
+		inset 0 0 0 1px rgba(127, 127, 127, 0.28),
+		0 0 0 2px transparent,
+		0 0 0 3.5px var(--interactive-accent);
+}
+
+.ink-pages-toolbar .pl-fav-add {
+	width: 28px;
+	min-width: 28px;
+	height: 28px;
+	color: var(--text-muted);
+}
+
+.is-mobile .ink-pages-toolbar .pl-fav-add {
+	width: 32px;
+	min-width: 32px;
+	height: 32px;
+}
+
+.ink-pages-toolbar .pl-fav-add svg.svg-icon {
+	width: 15px;
+	height: 15px;
 }
 
 /* ---------- Popovers: ⋯ and tool settings (placed by the script, toward the roomier side) ---------- */

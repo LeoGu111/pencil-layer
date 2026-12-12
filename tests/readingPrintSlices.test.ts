@@ -21,7 +21,7 @@ vi.mock("obsidian", () => {
 		onload() {}
 		onunload() {}
 	}
-	return { TFile, MarkdownView, MarkdownRenderChild };
+	return { TFile, MarkdownView, MarkdownRenderChild, Platform: { isIosApp: false } };
 });
 
 import { TFile, type MarkdownPostProcessorContext, type Plugin } from "obsidian";
@@ -226,6 +226,7 @@ async function runPrintExport(opts: {
 	textBoxes?: InkFile["textBoxes"];
 	lightTheme?: boolean;
 	pageSize?: string;
+	exportSettings?: Record<string, unknown>;
 	pageCount?: number;
 	guidesOff?: boolean;
 }) {
@@ -250,7 +251,7 @@ async function runPrintExport(opts: {
 			vault: {
 				getAbstractFileByPath: (p: string) => (p === "TestNote.md" ? file : null),
 				cachedRead: async () => opts.noteText,
-				getConfig: () => ({ pageSize: opts.pageSize ?? "A4", landscape: false, margin: "0", downscalePercent: 100 }),
+				getConfig: () => opts.exportSettings ?? ({ pageSize: opts.pageSize ?? "A4", landscape: false, margin: "0", downscalePercent: 100 }),
 			},
 			metadataCache: {
 				getFileCache: () => ({
@@ -318,6 +319,30 @@ it("renders the same note's ink once in each open reading pane", async () => {
 	await new Promise<void>(resolve => setTimeout(resolve, 0));
 	expect(panes.map(pane => pane.querySelectorAll(".pl-paper-text").length)).toEqual([1, 1]);
 });
+
+it.each([{}, { includeName: true }, { pageSize: "bogus" }, { pageSize: "constructor" }])(
+	"uses the A4 guide for incomplete PDF settings %j and splits ink before the following paragraph",
+	async (exportSettings) => {
+		const top = pageGuideMetrics("A4")!.height - 80;
+		const { hostDivs } = await runPrintExport({
+			noteText: "Rechnung" + "\n".repeat(12) + "Ergebnis",
+			exportSettings,
+			sections: [0, 12].map(line => ({ type: "paragraph", startLine: line, endLine: line })),
+			blocks: [top, top + 240].map(y => ({ tag: "DIV", innerTag: "P", top: y, height: 24 })),
+			strokes: [{
+				id: "cross", tool: "pen", color: "ink", size: 2,
+				anchor: { line: 0, hash: hashLine("Rechnung") },
+				points: [[10, 40, 0.5], [10, 190, 0.5]],
+			}],
+		});
+		const main = hostDivs[0].children.find(c => c.tagName === "SVG")!;
+		expect(main.getAttribute("height")).toBe("80");
+		const slices = hostDivs[0].querySelectorAll(".pl-reading-room-slice");
+		expect(slices).toHaveLength(1);
+		expect(slices[0].querySelector("PATH")?.getAttribute("transform")).toBe("translate(0 -80)");
+		expect(hostDivs[1].querySelector("PATH")).toBeNull();
+	},
+);
 
 describe("PDF end-of-note slicing (Issue #5)", () => {
 	it("reserves the complete continuation for a box anchored before a later paragraph", async () => {

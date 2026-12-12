@@ -140,8 +140,16 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 /** Pen drags on the color strip scroll it after this much movement (px). */
 const STRIP_SCROLL_MOVE = 8;
 
+const FEEL_LABELS: Record<PenFeel, string> = {
+	ball: "Fine",
+	notes: "Fountain",
+	pencil: "Pencil",
+	marker: "Marker",
+	calligraphy: "Calligraphy",
+};
+
 type OptionsKind = "pen" | "highlighter" | "eraser" | "lasso" | "verticalSpace";
-type PopoverKind = "more" | ActiveTool | "select" | "snap" | "geometry" | "ruler" | "palette" | "color";
+type PopoverKind = "more" | ActiveTool | "select" | "snap" | "geometry" | "ruler" | "palette" | "color" | "favorite";
 
 /** Tool/style popovers where starting a pen stroke outside should close the popover and draw immediately. */
 const TOOL_POPOVERS: ReadonlySet<PopoverKind> = new Set([
@@ -149,6 +157,7 @@ const TOOL_POPOVERS: ReadonlySet<PopoverKind> = new Set([
 	"highlighter",
 	"eraser",
 	"lasso",
+	"favorite",
 	"palette",
 	"color",
 	"ruler",
@@ -204,6 +213,10 @@ export class InkToolbar {
 	private readonly optionsEl: HTMLElement;
 	private optionsKind: OptionsKind | null = null;
 	/** Preset/width buttons and color swatch slots of the current options. */
+	private readonly favGroup: HTMLElement;
+	private readonly favSlotBtns: HTMLElement[] = [];
+	private favKey: string | null = null;
+	private editingFavIndex: number | null = null;
 	private readonly variantBtns = new Map<string, { btn: HTMLElement; sample: SVGPathElement }>();
 	private colorSlotBtns: { btn: HTMLElement; dot: HTMLElement; value: string }[] = [];
 	private selectedColorSlot: { pen: number | null; highlighter: number | null } = { pen: null, highlighter: null };
@@ -247,18 +260,23 @@ export class InkToolbar {
 		this.el.addEventListener("mousedown", keepFocus);
 		// Pencil presses on our buttons: no Scribble / text interaction (buttons fire on pen pointerup).
 		blockStylusTouch(this.el);
-		// The color strip and menus own their scroll gestures. Keep the rest of the toolbar still.
+		// Split view can leave less space than the tools and favorites need.
 		this.el.addEventListener(
 			"touchmove",
 			(e) => {
 				const target = e.target as Node | null;
 				if (target?.instanceOf(Node) && (this.strip?.contains(target) || this.popover?.contains(target))) return;
+				const bar = this.barEl;
+				if (this.shownOrientation === "vertical" ? bar.scrollHeight > bar.clientHeight : bar.scrollWidth > bar.clientWidth) return;
 				if (e.cancelable) e.preventDefault();
 			},
 			{ passive: false },
 		);
 
 		this.barEl = this.el.createDiv({ cls: "pl-capsule" });
+		this.barEl.addEventListener("scroll", () => {
+			if (this.popover) this.placePopoverEl(this.popover);
+		}, { passive: true });
 		this.grip = this.barEl.createDiv({ cls: "pl-grip", attr: { role: "button", "aria-label": GRIP_LABEL } });
 		setIcon(this.grip, "grip-vertical");
 		setTooltip(this.grip, GRIP_LABEL, { placement: "top" });
@@ -361,6 +379,7 @@ export class InkToolbar {
 		this.selectBtn.setAttribute("aria-expanded", "false");
 
 		this.barEl.createDiv({ cls: "pl-sep pl-exp pl-full-only" });
+		this.favGroup = this.barEl.createDiv({ cls: "pl-group pl-favorites pl-exp pl-full-only" });
 		this.optionsEl = this.barEl.createDiv({ cls: "pl-options pl-exp pl-full-only" });
 
 		// End group: ⋯ stays visible when collapsed; slim-only Hide ink and full-only Mouse draws collapse into ⋯.
@@ -434,7 +453,9 @@ export class InkToolbar {
 		this.eyeBtn.toggleClass("is-active", !s.inkVisible);
 		// A tool popover belongs to the active tool.
 		const k = this.popoverKind;
-		if (k === "color" && (slim || (s.tool !== "pen" && s.tool !== "highlighter"))) {
+		if (k === "favorite" && (slim || s.verticalSpace || s.paperInput !== "ink" || s.tool !== "pen" || this.editingFavIndex === null || this.editingFavIndex >= s.penFavorites.length)) {
+			this.closePopover();
+		} else if (k === "color" && (slim || (s.tool !== "pen" && s.tool !== "highlighter"))) {
 			this.closePopover();
 		} else if (
 			k &&
@@ -444,6 +465,7 @@ export class InkToolbar {
 			k !== "geometry" &&
 			k !== "ruler" &&
 			k !== "palette" &&
+			k !== "favorite" &&
 			k !== "color" &&
 			(slim || k !== s.tool)
 		) {
@@ -460,8 +482,9 @@ export class InkToolbar {
 		}
 		this.applyOrientation(this.drag?.edge ?? s.toolbarEdge);
 		this.renderOptions(s);
+		this.renderBarFavorites(s);
 		this.refreshHistory();
-		if (this.popover && this.popoverKind && this.activeSliderId === null && !(this.popoverKind === "color" && this.colorInputFocused)) {
+		if (this.popover && this.popoverKind && this.activeSliderId === null && !this.colorInputFocused) {
 			this.renderPopover(this.popover, this.popoverKind);
 		}
 		if (this.shownCollapsed !== s.toolbarCollapsed) {
@@ -705,6 +728,99 @@ export class InkToolbar {
 	// Tool options (fixed-size area)
 	// -------------------------------------------------------------------------------------------
 
+	private renderBarFavorites(s: PencilSettings): void {
+		const key = s.penFavorites.map((f) => `${f.id}:${f.feel}:${f.color}:${f.width}`).join("|");
+		if (key !== this.favKey) {
+			this.favKey = key;
+			this.favGroup.empty();
+			this.favSlotBtns.length = 0;
+			for (let i = 0; i < s.penFavorites.length; i++) {
+				const fav = s.penFavorites[i];
+				const idx = i;
+				const btn = this.button(this.favGroup, null, `${fav.label} (${fav.width} px · tap again for color & options)`, () => {
+					const cur = this.host.getSettings();
+					const slot = cur.penFavorites[idx];
+					if (!slot) return;
+					const curW = cur.penWidths[cur.penPreset];
+					const isPenNow = cur.paperInput === "ink" && !cur.verticalSpace && cur.tool === "pen" && !cur.mathMode && cur.penShape === "freehand";
+					const isSelected =
+						isPenNow &&
+						cur.penFeel === slot.feel &&
+						cur.penColor.toLowerCase() === slot.color.toLowerCase() &&
+						Math.abs(curW - slot.width) < 0.05;
+					if (isSelected) {
+						if (this.popoverKind === "favorite" && this.editingFavIndex === idx) {
+							this.closePopover();
+						} else {
+							this.closePopover();
+							this.editingFavIndex = idx;
+							this.togglePopover("favorite", this.favSlotBtns[idx] ?? btn);
+						}
+						return;
+					}
+					this.closePopover();
+					this.host.updateSettings({
+						tool: "pen",
+						mathMode: false,
+						penShape: "freehand",
+						paperInput: "ink",
+						verticalSpace: false,
+						penFeel: slot.feel,
+						penColor: slot.color,
+						penWidths: { ...cur.penWidths, [cur.penPreset]: slot.width },
+					});
+				});
+				btn.addClass("pl-fav-slot");
+				btn.setAttribute("aria-haspopup", "menu");
+				btn.setAttribute("aria-expanded", "false");
+				const dot = btn.createSpan({ cls: "pl-fav-slot-dot" });
+				const dotPx = Math.max(7, Math.min(17, Math.round(5 + fav.width * 1.4)));
+				dot.style.background = cssColor(fav.color, "pen");
+				dot.style.width = `${dotPx}px`;
+				dot.style.height = `${dotPx}px`;
+				this.favSlotBtns.push(btn);
+			}
+			const addBtn = this.button(this.favGroup, "plus", "Save current pen to favorites", () => this.saveCurrentFavorite());
+			addBtn.addClass("pl-fav-add");
+		}
+		const curW = s.penWidths[s.penPreset];
+		const isPen = s.paperInput === "ink" && !s.verticalSpace && s.tool === "pen" && !s.mathMode && s.penShape === "freehand";
+		for (let i = 0; i < s.penFavorites.length; i++) {
+			const fav = s.penFavorites[i];
+			const active =
+				isPen &&
+				s.penFeel === fav.feel &&
+				s.penColor.toLowerCase() === fav.color.toLowerCase() &&
+				Math.abs(curW - fav.width) < 0.05;
+			const isOpen = this.popoverKind === "favorite" && this.editingFavIndex === i;
+			const slotBtn = this.favSlotBtns[i];
+			slotBtn?.toggleClass("is-active", active);
+			slotBtn?.toggleClass("is-open", isOpen);
+			slotBtn?.setAttribute("aria-expanded", String(isOpen));
+		}
+	}
+
+	private saveCurrentFavorite(): void {
+		const s = this.host.getSettings();
+		const curW = s.penWidths[s.penPreset];
+		const label = FEEL_LABELS[s.penFeel] ?? "Pen";
+		const matchIdx = s.penFavorites.findIndex((f) => f.feel === s.penFeel && f.color === s.penColor);
+		let next: typeof s.penFavorites;
+		if (matchIdx >= 0) {
+			next = s.penFavorites.map((f, i) => (i === matchIdx ? { ...f, label, width: curW } : f));
+		} else {
+			const newFav = {
+				id: `fav-${Date.now().toString(36)}`,
+				label,
+				feel: s.penFeel,
+				color: s.penColor,
+				width: curW,
+			};
+			next = [newFav, ...s.penFavorites].slice(0, 4);
+		}
+		this.host.updateSettings({ penFavorites: next });
+	}
+
 	private renderOptions(s: PencilSettings): void {
 		const kind: OptionsKind = s.verticalSpace ? "verticalSpace" : s.tool;
 		if (kind !== this.optionsKind) {
@@ -822,7 +938,19 @@ export class InkToolbar {
 	): void {
 		const group = this.optionsEl.createDiv({ cls: "pl-group pl-variants" });
 		for (const it of items) {
-			const btn = this.button(group, null, it.label, () => select(it.key));
+			const btn = this.button(group, null, it.label, () => {
+				const s = this.host.getSettings();
+				const pen = s.tool === "pen";
+				if (it.key === (pen ? s.penPreset : s.highlighterWidth)) {
+					const tool = pen ? "pen" : "highlighter";
+					const index = this.activeColorIndex(tool, pen ? s.penPalette : s.highlighterPalette, pen ? s.penColor : s.highlighterColor);
+					if (this.popoverKind === "color") this.closePopover();
+					else this.openColorPopover(tool, index);
+					return;
+				}
+				this.closePopover();
+				select(it.key);
+			});
 			btn.addClass("pl-variant");
 			const svg = group.ownerDocument.createElementNS(SVG_NS, "svg");
 			svg.setAttribute("viewBox", "0 0 24 22");
@@ -1032,6 +1160,13 @@ export class InkToolbar {
 		if (k === "ruler") return this.rulerBtn;
 		if (k === "geometry") return this.geometryBtn;
 		if (k === "palette") return this.toolBtns.get(this.host.getSettings().tool) ?? this.moreBtn;
+		if (k === "favorite") {
+			const s = this.host.getSettings();
+			if (this.editingFavIndex !== null && !s.toolbarCollapsed && this.favSlotBtns[this.editingFavIndex]) {
+				return this.favSlotBtns[this.editingFavIndex];
+			}
+			return this.toolBtns.get("pen") ?? this.moreBtn;
+		}
 		if (k === "color") {
 			const s = this.host.getSettings();
 			const slotBtn =
@@ -1069,6 +1204,7 @@ export class InkToolbar {
 		this.popover.remove();
 		this.popover = null;
 		this.popoverKind = null;
+		this.editingFavIndex = null;
 		this.editingColorSlot = null;
 		this.editingColorTool = null;
 		this.el.ownerDocument.removeEventListener("pointerdown", this.onOutside, true);
@@ -1325,7 +1461,13 @@ export class InkToolbar {
 				break;
 			case "pen":
 				this.title(el, "Pen");
-				this.renderWidthSlider(el, s, set);
+				this.renderWidthSlider(el, {
+					label: `Stroke width (${s.penPreset})`,
+					width: s.penWidths[s.penPreset],
+					color: s.penColor,
+					dashed: s.penPreset === "dashed",
+					onCommit: (v) => set({ penWidths: { ...this.host.getSettings().penWidths, [s.penPreset]: v } }),
+				});
 				this.renderPenFeel(el, s);
 				if (!hosted) {
 					this.renderPaletteSwatches(el, "pen", s.penPalette, s.penColor);
@@ -1368,6 +1510,51 @@ export class InkToolbar {
 					this.renderPaletteSwatches(el, "highlighter", s.highlighterPalette, s.highlighterColor);
 				}
 				break;
+			case "favorite": {
+				const idx = this.editingFavIndex;
+				const fav = idx !== null ? s.penFavorites[idx] : undefined;
+				if (!fav || idx === null) break;
+				const updateFav = (patch: Partial<typeof fav>, alsoActive: Partial<PencilSettings> = {}) => {
+					const cur = this.host.getSettings();
+					const nextFavs = cur.penFavorites.map((f, i) => (i === idx ? { ...f, ...patch } : f));
+					set({ penFavorites: nextFavs, ...alsoActive });
+				};
+				this.title(el, `${fav.label} pen`);
+				this.renderWidthSlider(el, {
+					label: "Stroke width",
+					width: fav.width,
+					color: fav.color,
+					dashed: false,
+					onCommit: (v) => {
+						const cur = this.host.getSettings();
+						updateFav({ width: v }, { penWidths: { ...cur.penWidths, [cur.penPreset]: v } });
+					},
+				});
+				this.segmented(
+					el,
+					[
+						{ label: "Ballpoint", active: fav.feel === "ball", run: () => updateFav({ feel: "ball", label: FEEL_LABELS.ball }, { penFeel: "ball" }) },
+						{ label: "Fountain", active: fav.feel === "notes", run: () => updateFav({ feel: "notes", label: FEEL_LABELS.notes }, { penFeel: "notes" }) },
+						{ label: "Pencil", active: fav.feel === "pencil", run: () => updateFav({ feel: "pencil", label: FEEL_LABELS.pencil }, { penFeel: "pencil" }) },
+						{
+							label: "Calligraphy",
+							active: fav.feel === "calligraphy",
+							run: () => updateFav({ feel: "calligraphy", label: FEEL_LABELS.calligraphy }, { penFeel: "calligraphy" }),
+						},
+					],
+					"Pen feel",
+					true,
+				);
+				this.subtitle(el, "Color");
+				this.renderColorGrid(el, EXTENDED_PEN_COLORS, fav.color, "pen", (c) => {
+					this.closePopover();
+					updateFav({ color: c }, { penColor: c });
+				});
+				this.renderCustomColorInput(el, fav.color, "pen", (c) => {
+					updateFav({ color: c }, { penColor: c });
+				});
+				break;
+			}
 			case "color": {
 				const tool: "pen" | "highlighter" =
 					this.editingColorTool ?? (s.tool === "highlighter" ? "highlighter" : "pen");
@@ -1466,14 +1653,16 @@ export class InkToolbar {
 		parent.createDiv({ cls: "pl-pop-subtitle", text });
 	}
 
-	private renderWidthSlider(parent: HTMLElement, s: PencilSettings, set: (patch: Partial<PencilSettings>) => void): void {
+	private renderWidthSlider(
+		parent: HTMLElement,
+		opts: { label: string; width: number; color: string; dashed: boolean; onCommit: (next: number) => void },
+	): void {
 		const doc = parent.ownerDocument;
-		const preset = s.penPreset;
-		const width = s.penWidths[preset];
+		let currentWidth = opts.width;
 		const row = parent.createDiv({ cls: "pl-pop-row" });
 		const head = row.createDiv({ cls: "pl-pop-label-row" });
-		head.createSpan({ cls: "pl-pop-label", text: `Stroke width (${preset})` });
-		const valEl = head.createSpan({ cls: "pl-width-val", text: `${width} px` });
+		head.createSpan({ cls: "pl-pop-label", text: opts.label });
+		const valEl = head.createSpan({ cls: "pl-width-val", text: `${currentWidth} px` });
 
 		const box = row.createDiv({ cls: "pl-width-box" });
 		const svg = doc.createElementNS(SVG_NS, "svg");
@@ -1484,9 +1673,9 @@ export class InkToolbar {
 		previewPath.setAttribute("fill", "none");
 		previewPath.setAttribute("stroke-linecap", "round");
 		previewPath.setAttribute("stroke-linejoin", "round");
-		previewPath.setAttribute("stroke-width", String(Math.min(12, width)));
-		previewPath.style.stroke = cssColor(s.penColor, "pen");
-		if (preset === "dashed") previewPath.setAttribute("stroke-dasharray", "7 5");
+		previewPath.setAttribute("stroke-width", String(Math.min(12, currentWidth)));
+		previewPath.style.stroke = cssColor(opts.color, "pen");
+		if (opts.dashed) previewPath.setAttribute("stroke-dasharray", "7 5");
 		svg.appendChild(previewPath);
 		box.appendChild(svg);
 
@@ -1509,7 +1698,7 @@ export class InkToolbar {
 				"aria-label": "Stroke width",
 				"aria-valuemin": String(minW),
 				"aria-valuemax": String(maxW),
-				"aria-valuenow": String(width),
+				"aria-valuenow": String(currentWidth),
 			},
 		});
 		const fill = track.createDiv({ cls: "pl-slider-fill" });
@@ -1520,23 +1709,24 @@ export class InkToolbar {
 			attr: { role: "button", tabindex: "-1", "aria-label": "Increase stroke width" },
 		});
 
-		const applyWidth = (next: number) => {
+		const paintWidth = (next: number): number => {
 			const v = clampRound(next);
+			currentWidth = v;
 			const pct = pctOf(v);
 			valEl.textContent = `${v} px`;
 			previewPath.setAttribute("stroke-width", String(v));
 			fill.style.width = `${pct.toFixed(1)}%`;
 			thumb.style.left = `${pct.toFixed(1)}%`;
 			track.setAttribute("aria-valuenow", String(v));
-			set({ penWidths: { ...this.host.getSettings().penWidths, [preset]: v } });
+			return v;
 		};
 
-		const initPct = pctOf(width);
+		const initPct = pctOf(currentWidth);
 		fill.style.width = `${initPct.toFixed(1)}%`;
 		thumb.style.left = `${initPct.toFixed(1)}%`;
 
-		onTap(minusBtn, () => applyWidth(this.host.getSettings().penWidths[preset] - 0.2));
-		onTap(plusBtn, () => applyWidth(this.host.getSettings().penWidths[preset] + 0.2));
+		onTap(minusBtn, () => opts.onCommit(paintWidth(currentWidth - 0.2)));
+		onTap(plusBtn, () => opts.onCommit(paintWidth(currentWidth + 0.2)));
 
 		const valueFromClientX = (clientX: number): number | null => {
 			const r = track.getBoundingClientRect();
@@ -1545,7 +1735,9 @@ export class InkToolbar {
 			return minW + t * (maxW - minW);
 		};
 
+		let dirtyDrag = false;
 		track.addEventListener("pointerdown", (e) => {
+			if (this.activeSliderId !== null) return;
 			if (e.pointerType === "mouse" && e.button !== 0) return;
 			e.preventDefault();
 			e.stopPropagation();
@@ -1556,14 +1748,20 @@ export class InkToolbar {
 				/* not fatal */
 			}
 			const v = valueFromClientX(e.clientX);
-			if (v !== null) applyWidth(v);
+			if (v !== null) {
+				paintWidth(v);
+				dirtyDrag = true;
+			}
 		});
 		track.addEventListener("pointermove", (e) => {
 			if (this.activeSliderId !== e.pointerId) return;
 			e.preventDefault();
 			e.stopPropagation();
 			const v = valueFromClientX(e.clientX);
-			if (v !== null) applyWidth(v);
+			if (v !== null) {
+				paintWidth(v);
+				dirtyDrag = true;
+			}
 		});
 		const endSlide = (e: PointerEvent) => {
 			if (this.activeSliderId !== e.pointerId) return;
@@ -1572,6 +1770,11 @@ export class InkToolbar {
 				if (track.hasPointerCapture?.(e.pointerId)) track.releasePointerCapture(e.pointerId);
 			} catch {
 				/* ignore */
+			}
+			if (dirtyDrag) {
+				dirtyDrag = false;
+				if (e.type === "pointerup") opts.onCommit(currentWidth);
+				else paintWidth(opts.width);
 			}
 		};
 		track.addEventListener("pointerup", endSlide);

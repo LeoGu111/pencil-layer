@@ -577,9 +577,10 @@ export class InkView implements PluginValue {
 	private writeDimTimer = 0;
 	private penNearTimer = 0;
 	private pendingTap: PendingTap | null = null;
+	private lastTool: ActiveTool | null = null;
 	private pageSwipe: Touch | null = null;
 	/** Multi-finger tap tracking for 2-finger Undo / 3-finger Redo. */
-	private multiTouch: { count: 2 | 3; downAt: number; starts: Map<number, XY>; maxMove: number } | null = null;
+	private multiTouch: { downAt: number; starts: Map<number, XY>; maxMove: number } | null = null;
 	/** Ink finished recently (overlay bbox + time): taps near it are handwriting, not a double tap. */
 	private recentInk: RecentInk[] = [];
 	/** Eraser position while erasing. */
@@ -607,7 +608,8 @@ export class InkView implements PluginValue {
 	) {
 		const doc = docOf(view);
 		this.svg = svgEl(doc, "svg", "ink-pages-overlay");
-		ensureGraphiteFilter(this.svg, doc);
+		this.svg.setAttribute("aria-hidden", "true");
+		if (!Platform.isIosApp) ensureGraphiteFilter(this.svg, doc);
 		this.gHl = svgEl(doc, "g", "pl-hl");
 		this.gHlLive = svgEl(doc, "g", "pl-hl pl-live");
 		this.gPen = svgEl(doc, "g", "pl-pen");
@@ -697,7 +699,7 @@ export class InkView implements PluginValue {
 		});
 		this.formulaBar = new FormulaBarController(view, {
 			store: this.host.store,
-			getPath: () => this.path,
+			getPath: () => this.currentFilePath() === this.path ? this.path : null,
 			isDestroyed: () => this.destroyed,
 			getSettings: () => this.host.getSettings(),
 			placeStroke: (s) => this.place(s),
@@ -839,7 +841,6 @@ export class InkView implements PluginValue {
 		sd.removeEventListener("scroll", this.onScroll);
 		sd.removeEventListener("click", this.tapToType.onEditorClick);
 		for (const t of SUPPRESSED) sd.removeEventListener(t, this.onCompatMouse, true);
-		this.formulaBar.destroy();
 		this.geometryGuides.destroy();
 		this.zoomCtrl.destroy();
 		this.pageGuides.destroy();
@@ -862,6 +863,10 @@ export class InkView implements PluginValue {
 	/** Settings changed (visibility, mouse draws, tool…). */
 	refresh(): void {
 		const s = this.host.getSettings();
+		if (this.pendingTap && this.lastTool !== null && this.lastTool !== s.tool) {
+			this.flushPendingTap();
+		}
+		this.lastTool = s.tool;
 		const enabled = !this.path || this.host.isNoteEnabled?.(this.path) !== false;
 		if (!enabled && this.noteEnabled) {
 			this.flushPendingTap();
@@ -896,10 +901,7 @@ export class InkView implements PluginValue {
 		if (this.selection && (!selecting || !s.inkVisible)) this.clearSelection();
 		if (this.selMenu.isOpen && (!selecting || !s.inkVisible)) this.selMenu.close();
 		if (draws) this.formulaBar.refreshForSettings(s);
-		else {
-			this.formulaBar.clearBuffer();
-			this.formulaBar.clearBar();
-		}
+		else this.formulaBar.reset();
 		if (!this.usesTextBoxes()) this.boxLayer.close();
 		this.scheduleRender();
 	}
@@ -966,6 +968,11 @@ export class InkView implements PluginValue {
 		this.attachToken++;
 		this.boxLayer.render([], [], false);
 		this.tapToType.onDetach();
+		this.recentInk = [];
+		this.formulaBar.reset();
+		this.clearPageSwipe();
+		this.fingerTap = null;
+		this.multiTouch = null;
 		if (this.active) this.cancelActive();
 		// The document may already be another file's: a pending tap dot can't be anchored safely.
 		this.discardPendingTap();
@@ -1590,7 +1597,11 @@ export class InkView implements PluginValue {
 				}
 			}
 		}
-		if (uiHit && !(stylus && this.geometryGuides.isUiTarget(e.target, "pen"))) return;
+		if (uiHit && !(stylus && this.geometryGuides.isUiTarget(e.target, "pen"))) {
+			this.multiTouch = null;
+			this.zoomCtrl.resetPinch();
+			return;
+		}
 		if (stylus && this.host.getSettings().paperInput !== "ink") return;
 		if (stylus) {
 			this.multiTouch = null;
@@ -1600,7 +1611,7 @@ export class InkView implements PluginValue {
 			e.stopPropagation();
 			return;
 		}
-		if (!stylus && e.type === "touchstart") {
+		if (e.type === "touchstart") {
 			this.setWritingDim(false, true);
 			if (this.active && this.active.kind !== "drag" && this.active.pen && performance.now() - this.lastActivePenAt > 250) {
 				this.cancelActive();
@@ -1614,10 +1625,22 @@ export class InkView implements PluginValue {
 		}
 		// Track strict 2-finger tap (Undo) / 3-finger tap (Redo) on the canvas when idle.
 		if (!this.active && !this.geometryGuides.isManipulating()) {
+			if (e.touches.length > 1) {
+				this.tapToType.clearNavTap();
+				// touches spans the whole window, including other notes in a split pane.
+				for (let i = 0; i < e.touches.length; i++) {
+					const target = e.touches[i].target;
+					if (isDomNode(target, docOf(this.view)) &&
+						(!this.view.scrollDOM.contains(target) || this.isUiTarget(target, "touch"))) {
+						this.multiTouch = null;
+						this.zoomCtrl.resetPinch();
+						return;
+					}
+				}
+			}
 			this.trackMultiFingerTap(e);
 			if (this.zoomCtrl.handleTouchPinch(e, direct)) {
-				this.multiTouch = null;
-				this.tapToType.clearNavTap();
+				if (this.zoomCtrl.pinchZooming) this.multiTouch = null;
 				return;
 			}
 		} else {
@@ -1638,22 +1661,24 @@ export class InkView implements PluginValue {
 			return;
 		}
 		if (e.type === "touchstart") {
-			const count = e.touches.length;
-			if (count === 2 || count === 3) {
-				if (now - this.lastPenUpAt < PEN_PINCH_COOLDOWN_MS) return;
-				const starts = new Map<number, XY>();
-				for (let i = 0; i < e.touches.length; i++) {
-					const t = e.touches[i];
-					const r = t as Touch & { radiusX?: number; radiusY?: number };
-					if ((r.radiusX && r.radiusX > 80) || (r.radiusY && r.radiusY > 80)) {
-						this.multiTouch = null;
-						return;
-					}
-					starts.set(t.identifier, [t.clientX, t.clientY]);
-				}
-				this.multiTouch = { count, downAt: now, starts, maxMove: 0 };
-			} else if (count > 3) {
+			if (e.touches.length === e.changedTouches.length) {
+				this.multiTouch = { downAt: now, starts: new Map(), maxMove: 0 };
+			}
+			const mt = this.multiTouch;
+			if (!mt) return;
+			// All fingers must overlap. A replacement contact cannot start another tap mid-gesture.
+			if (mt.starts.size + e.changedTouches.length !== e.touches.length || e.touches.length > 3 ||
+				now - this.lastPenUpAt < PEN_PINCH_COOLDOWN_MS) {
 				this.multiTouch = null;
+				return;
+			}
+			for (let i = 0; i < e.changedTouches.length; i++) {
+				const t = e.changedTouches[i];
+				if (t.radiusX > 80 || t.radiusY > 80) {
+					this.multiTouch = null;
+					return;
+				}
+				mt.starts.set(t.identifier, [t.clientX, t.clientY]);
 			}
 			return;
 		}
@@ -1677,10 +1702,10 @@ export class InkView implements PluginValue {
 			if (e.touches.length === 0) {
 				this.multiTouch = null;
 				if (mt.maxMove < MULTI_TAP_MOVE && now - mt.downAt <= MULTI_TAP_MS && this.path) {
-					if (mt.count === 2 && this.store.canUndo(this.path)) {
+					if (mt.starts.size === 2 && this.store.canUndo(this.path)) {
 						this.store.undo(this.path);
 						this.hud.show({ icon: "undo-2", label: "Undo" });
-					} else if (mt.count === 3 && this.store.canRedo(this.path)) {
+					} else if (mt.starts.size === 3 && this.store.canRedo(this.path)) {
 						this.store.redo(this.path);
 						this.hud.show({ icon: "redo-2", label: "Redo" });
 					}
