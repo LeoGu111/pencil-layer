@@ -1205,6 +1205,24 @@ export class InkView implements PluginValue {
 		this.scheduleRender();
 	}
 
+	/** Unzoomed source line positions measured from the first sheet, including the inline title. */
+	printLineTops(path: string, lines: readonly string[]): ((line: number) => number) | undefined {
+		const { view, geo } = this;
+		if (!geo || this.path !== path || !view.contentDOM.getClientRects().length) return;
+		const doc = view.state.doc;
+		if (doc.lines !== lines.length || doc.toString() !== lines.join("\n")) return;
+		const origin = overlayOrigin(view);
+		const tops = new Map<number, number>();
+		return line => {
+			let top = tops.get(line);
+			if (top === undefined) {
+				top = unzoomedLineTop(view, doc.line(line + 1).from, origin) - geo.guideStartY;
+				tops.set(line, top);
+			}
+			return top;
+		};
+	}
+
 	/** Ensure `.cm-content` has scrollable bottom room when ink is visible. */
 	private syncCanvasRoom(guideStartY: number): void {
 		const ink = this.path ? this.store.get(this.path) : undefined;

@@ -5,7 +5,8 @@
  *
  *   npx esbuild scripts/zoom-check/harness.ts --bundle --outfile=scripts/zoom-check/harness.js \
  *     --alias:obsidian=./scripts/zoom-check/obsidian-shim.ts --servedir=.
- *   Open /scripts/zoom-check/index.html?pages for the two-page print test.
+ *   Open /scripts/zoom-check/index.html?pages and ?pages&style=document for the two-page print test.
+ *   Append &name to include the filename. Print each variant to A4 and check for exactly two sheets.
  */
 import { EditorState, StateEffect } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
@@ -13,6 +14,7 @@ import { InkView, inkExtension, type InkHost } from "../../src/inkView";
 import { InkStore, type InkAdapter } from "../../src/store";
 import { DEFAULT_SYNCED, defaultLocal, type PencilSettings } from "../../src/settings";
 import { ReadingInk } from "../../src/readingView";
+import { pageGuideMetrics } from "../../src/pageGuides";
 import { hashLine, type Stroke } from "../../src/model";
 import { TFile, editorInfoField } from "obsidian";
 
@@ -461,6 +463,8 @@ async function runPages(): Promise<void> {
 	await store.load(path);
 	const anchor = { line: 0, hash: hashLine("Rechnung") };
 	const add = (stroke: Stroke) => store.addStroke(path, stroke);
+	store.setTextBox(path, { id: "after-cut", anchor, x: 230, y: 1002, value: "Seite 2" });
+	add({ id: "after", anchor, tool: "pen", size: 5, color: "#008844", points: [[145, 1008, 0.5], [210, 1008, 0.5]] });
 	add({ id: "cross", anchor, tool: "pen", size: 4, color: "#cc0000", points: [[90, 80, 0.5], [90, 1200, 0.5]] });
 	add({ id: "mark", anchor, tool: "highlighter", size: 12, color: "#FFF01F", points: [],
 		text: { ch: 0, endLine: 54, endCh: 8 } });
@@ -478,11 +482,12 @@ async function runPages(): Promise<void> {
 	const reading = new ReadingInk({
 		...host,
 		app: {
-			vault: { getAbstractFileByPath: () => file, cachedRead: () => docText, getConfig: () => ({ includeName: false }) },
+			vault: { getAbstractFileByPath: () => file, cachedRead: () => docText, getConfig: () => ({ includeName: params.has("name") }) },
 			metadataCache: { getFileCache: () => ({ sections }) },
-			workspace: { on: () => {}, onLayoutReady: () => {} },
+			workspace: { on: () => {}, onLayoutReady: () => {}, getLeavesOfType: () => [] },
 		},
-		printOptions: () => ({ include: true, style: "themed" }),
+		printLineTops: () => inkView?.printLineTops(path, docText.split("\n")),
+		printOptions: () => ({ include: true, style: params.get("style") ?? "themed" }),
 	} as Any);
 	let processSection!: (el: HTMLElement, ctx: Any) => Promise<void> | void;
 	reading.install({ registerMarkdownPostProcessor: (fn: typeof processSection) => { processSection = fn; },
@@ -492,6 +497,7 @@ async function runPages(): Promise<void> {
 	const makePane = (cls: string) => {
 		const root = document.body.appendChild(document.createElement("div"));
 		root.className = cls;
+		if (cls === "print" && params.has("name")) root.appendChild(document.createElement("h1")).textContent = "Test";
 		const pane = root.appendChild(document.createElement("div"));
 		pane.className = "markdown-preview-view";
 		for (const section of sections) {
@@ -512,7 +518,13 @@ async function runPages(): Promise<void> {
 	const counts = [view.dom, pane, paper].map(el => el.querySelectorAll(".pl-pen path").length);
 	const marks = [pane, paper].map(el => el.querySelectorAll(".pl-hl path").length);
 	const cut = paper.querySelector(".pl-reading-room-slice path")?.getAttribute("transform");
-	const ok = free && view.scrollDOM.scrollTop > 0 && counts.join() === "2,2,3" && marks.join() === "2,2" && cut === "translate(0 -1044)";
+	const expected = view.dom.querySelector(".pl-paper-text")!.getBoundingClientRect().top
+		- view.dom.querySelector(".pl-guide-break")!.getBoundingClientRect().top;
+	const slice = paper.querySelector(".pl-reading-room-slice");
+	const label = slice?.querySelector(".pl-paper-text");
+	const actual = slice && label ? label.getBoundingClientRect().top - slice.getBoundingClientRect().top : NaN;
+	const ok = free && view.scrollDOM.scrollTop > 0 && counts.join() === "3,3,5" && marks.join() === "2,2"
+		&& expected > 0 && Math.abs(actual - expected) < 1 && slice && slice.getBoundingClientRect().height <= pageGuideMetrics("A4")!.height;
 	say([ok ? "PASS" : "FAIL", "finger", free, "scroll", view.scrollDOM.scrollTop, "paths", counts, "highlights", marks, "cut", cut].join(" "));
 }
 

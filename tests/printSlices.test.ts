@@ -20,7 +20,8 @@ describe("printAreaHeight", () => {
 		const cm = 96 / 2.54;
 		expect(printAreaHeight({ pageSize: "Letter", margin: "0" })).toBeCloseTo(11 * 96 - 2 * cm);
 		expect(printAreaHeight({ pageSize: "Letter", margin: "1" })).toBeCloseTo(11 * 96);
-		expect(printAreaHeight({ pageSize: "A4", landscape: true, margin: "2" })).toBeCloseTo(8.27 * 96);
+		expect(printAreaHeight({ pageSize: "A4", landscape: true, margin: "2" })).toBeCloseTo(21 * cm);
+		expect(printAreaHeight({ pageSize: "A4" })).toBeCloseTo(27.7 * cm);
 		expect(printAreaHeight({ pageSize: "Letter", margin: "1", downscalePercent: 50 })).toBeCloseTo(11 * 96 * 2);
 		expect(printAreaHeight(null)).toBeCloseTo(printAreaHeight({ pageSize: "Letter" }));
 		expect(printAreaWidth({ pageSize: "Letter", margin: "1" })).toBeCloseTo(8.5 * 96);

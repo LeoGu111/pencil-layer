@@ -187,8 +187,8 @@ describe("printAreaWidth (PDF export layout width)", () => {
 		expect(printAreaWidth(null)).toBeCloseTo(740.41, 1);
 	});
 	it("page size, orientation, margins and downscale", () => {
-		expect(printAreaWidth({ pageSize: "A4", margin: "1" })).toBeCloseTo(8.27 * 96, 2);
-		expect(printAreaWidth({ pageSize: "A4", landscape: true, margin: "2" })).toBeCloseTo(11.69 * 96, 2);
+		expect(printAreaWidth({ pageSize: "A4", margin: "1" })).toBeCloseTo(21 * 96 / 2.54, 2);
+		expect(printAreaWidth({ pageSize: "A4", landscape: true, margin: "2" })).toBeCloseTo(29.7 * 96 / 2.54, 2);
 		expect(printAreaWidth({ pageSize: "Letter", margin: "1", downscalePercent: 50 })).toBeCloseTo(1632, 2);
 		expect(printAreaWidth({ pageSize: "Nope", margin: "1" })).toBeCloseTo(816, 2);
 	});

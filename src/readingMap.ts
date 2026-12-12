@@ -267,9 +267,9 @@ export function alignBlocks(sections: readonly BlockKind[], elements: readonly B
 
 /** Page sizes of Obsidian's PDF export (inches, portrait). */
 const PAGE_INCHES: Record<string, [number, number]> = {
-	A3: [11.69, 16.54],
-	A4: [8.27, 11.69],
-	A5: [5.83, 8.27],
+	A3: [297 / 25.4, 420 / 25.4],
+	A4: [210 / 25.4, 297 / 25.4],
+	A5: [148 / 25.4, 210 / 25.4],
 	Legal: [8.5, 14],
 	Letter: [8.5, 11],
 	Tabloid: [11, 17],

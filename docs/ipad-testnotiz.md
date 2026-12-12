@@ -38,6 +38,12 @@ Wähle unter **⋯ → PDF** den gewünschten Stil und aktiviere **Include ink**
 
 Halte beim Test Obsidian- und iPadOS-Version, Seiteneinstellungen und die betroffene PDF-Seite fest.
 
+## A4 mit und ohne Dateinamen
+
+Öffne eine kurze Notiz mit dem Wort „Rechnung“ und sichtbarem Inline-Titel. Wähle A4 im Hochformat und füge ein zweites Blatt hinzu. Zeichne einen Strich über die gestrichelte Linie und einen kurzen grünen Strich knapp darunter. Setze „Seite 2“ als Textfeld daneben. Vergleiche die Positionen im Editor und im Lesemodus.
+
+Exportiere aus dem Editor mit **Include ink**, A4, Standardrändern und 100 % Skalierung. Teste **Themed** und **Document** jeweils mit und ohne Dateinamen. In allen vier PDFs sollen genau zwei Blätter erscheinen. Der lange Strich soll sich auf dem zweiten Blatt fortsetzen. Der grüne Strich und das Textfeld sollen dort denselben Abstand zur oberen Druckkante haben wie zur gestrichelten Linie im Editor.
+
 ## Textfelder auf Paper
 
 Tippe mit einem Finger neben die Rechnung und gib „12,5 mA“ ein. Tippe das Feld erneut an, ändere den Wert und verschiebe es am Griff unter dem Text. Zeichne mit dem Pencil neben dem Feld und scrolle direkt danach mit einem Finger. Setze auf dem zweiten Blatt ein weiteres Feld. Öffne die Notiz erneut und vergleiche die Positionen im Editor, im Lesemodus und in der exportierten PDF.

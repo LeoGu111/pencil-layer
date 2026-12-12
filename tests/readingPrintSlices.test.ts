@@ -229,6 +229,7 @@ async function runPrintExport(opts: {
 	exportSettings?: Record<string, unknown>;
 	pageCount?: number;
 	guidesOff?: boolean;
+	editorTop?: (line: number) => number;
 }) {
 	vi.stubGlobal("window", { setTimeout, clearTimeout });
 	const doc = new FakeDocument(opts.lightTheme ?? true);
@@ -237,6 +238,7 @@ async function runPrintExport(opts: {
 	printRoot.appendChild(container);
 	for (const b of opts.blocks) {
 		const hostDiv = new FakeDomNode(b.tag, doc, [], { left: 0, top: b.top, width: 718, height: b.height });
+		hostDiv.offsetHeight = Math.round(b.height);
 		const inner = new FakeDomNode(b.innerTag, doc, [], { left: 0, top: b.top, width: 718, height: b.height });
 		hostDiv.appendChild(inner);
 		container.appendChild(hostDiv);
@@ -276,6 +278,7 @@ async function runPrintExport(opts: {
 		getSettings: () => ({ ...DEFAULT_SYNCED, ...defaultLocal(true), pageGuide: opts.guidesOff ? "off" : "A4" }),
 		updateSettings: () => {},
 		printOptions: () => ({ include: true, style: "themed" }),
+		printLineTops: () => opts.editorTop,
 	};
 
 	const plugin = {
@@ -345,6 +348,52 @@ it.each([{}, { includeName: true }, { pageSize: "bogus" }, { pageSize: "construc
 );
 
 describe("PDF end-of-note slicing (Issue #5)", () => {
+	it("keeps a box and free ink on the third A4 sheet at their editor offsets", async () => {
+		const height = pageGuideMetrics("A4")!.height;
+		const anchor = { line: 1, hash: hashLine("") };
+		const y = 2 * height - 90;
+		const { hostDivs } = await runPrintExport({
+			noteText: "Skizze\n",
+			sections: [{ type: "paragraph", startLine: 0, endLine: 0 }],
+			blocks: [{ tag: "DIV", innerTag: "P", top: 75.25, height: 18.4 }],
+			editorTop: line => 75.25 + 24 * line,
+			strokes: [{ id: "pen", anchor, tool: "pen", color: "ink", size: 2, points: [[10, y, 0.5], [40, y, 0.5]] }],
+			textBoxes: [{ id: "label", anchor, x: 60, y, value: "Seite 3" }],
+		});
+		const slices = hostDivs[0].querySelectorAll(".pl-reading-room-slice");
+		expect(slices).toHaveLength(2);
+		expect(slices[0].querySelector("PATH")).toBeNull();
+		expect(slices[1].querySelector("PATH")?.getAttribute("transform")).toBe(`translate(0 ${99.25 - 2 * height})`);
+		expect(slices[1].querySelector(".pl-paper-text")?.getAttribute("transform")).toBe("translate(60 9.25)");
+	});
+
+	it("reserves a complete stroke across a cut even when print collapses blank lines", async () => {
+		const height = pageGuideMetrics("A4")!.height;
+		const { hostDivs } = await runPrintExport({
+			noteText: "Rechnung\n\nErgebnis",
+			sections: [0, 2].map(line => ({ type: "paragraph", startLine: line, endLine: line })),
+			blocks: [height - 100, height + 40].map(top => ({ tag: "DIV", innerTag: "P", top, height: 18.4 })),
+			strokes: [{ id: "cross", anchor: { line: 0, hash: hashLine("Rechnung") }, tool: "pen",
+				color: "ink", size: 2, points: [[10, 30, 0.5], [10, 135, 0.5]] }],
+		});
+		const slice = hostDivs[0].querySelector(".pl-reading-room-slice");
+		expect(slice?.querySelector("PATH")?.getAttribute("transform")).toBe("translate(0 -100)");
+		expect(slice?.style.height).toBe("36px");
+	});
+
+	it.each([{ pageSize: "Letter" }, { pageSize: "A4", downscalePercent: 80 }, { pageSize: "A4", margin: "1" }])(
+		"uses the requested print layout when it differs from the editor guide %j", async exportSettings => {
+			const editorTop = vi.fn(() => 300);
+			const { hostDivs } = await runPrintExport({
+				noteText: "Rechnung", sections: [{ type: "paragraph", startLine: 0, endLine: 0 }],
+				blocks: [{ tag: "DIV", innerTag: "P", top: 0, height: 24 }], exportSettings, editorTop,
+				strokes: [], textBoxes: [{ id: "box", anchor: { line: 0, hash: hashLine("Rechnung") }, x: 8, y: 80, value: "12 mA" }],
+			});
+			expect(editorTop).not.toHaveBeenCalled();
+			expect(hostDivs[0].querySelector(".pl-paper-text")?.getAttribute("transform")).toBe("translate(8 80)");
+		},
+	);
+
 	it("reserves the complete continuation for a box anchored before a later paragraph", async () => {
 		const pageHeight = Math.floor(printAreaHeight({ pageSize: "A4", margin: "0" }) - PRINT_PAGE_CLEARANCE);
 		const start = pageHeight - 70;
@@ -395,7 +444,7 @@ describe("PDF end-of-note slicing (Issue #5)", () => {
 	});
 
 	it("accounts for the last section's vertical page offset when computing firstRoom and breaks onto page 2 when too little room remains", async () => {
-		// A4 printable height = floor((11.69*96 - 2*96/2.54) - 2) = 1044 px.
+		// A4 printable height = floor(27.7*96/2.54 - 2) = 1044 px.
 		// Section 0 fills 900px, Section 1 is 40px tall at top=960 -> content ends at y=1000 on page 1 (only 44px left!).
 		// Stroke below the note extends 600px below the last line (well under pageHeight=1044, but > firstRoom=44).
 		const noteText = ["First paragraph", "", "Last line"].join("\n");

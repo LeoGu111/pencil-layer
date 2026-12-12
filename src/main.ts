@@ -521,6 +521,10 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		return md ? this.inkViewOf(md) : null;
 	}
 
+	printLineTops(path: string, lines: readonly string[]): ((line: number) => number) | undefined {
+		return this.activeInkView()?.printLineTops(path, lines);
+	}
+
 	// -------------------------------------------------------------------------------------------
 	// Toolbar / actions
 	// -------------------------------------------------------------------------------------------

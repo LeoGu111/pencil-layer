@@ -2010,6 +2010,12 @@ body.theme-dark {
 	position: relative;
 }
 
+/* Keep the first heading's top margin inside the measured page. A collapsed
+   margin above the print root otherwise pushes the first cut onto an extra sheet. */
+.print.pl-ink-print {
+	display: flow-root;
+}
+
 .pl-reading-ink {
 	position: absolute;
 	left: 0;

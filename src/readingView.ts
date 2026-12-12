@@ -33,7 +33,7 @@ import { Row, mergeRows, rowsPath } from "./textHighlight";
 import { charNeedle, charOrigin } from "./charAnchor";
 import type { ExportOptions } from "./exportOnce";
 import { DOC_FONT_VAR, DOC_STYLE_CLASS, ExportStyle, docFontStack, inkYScale, scaleInkY } from "./docStyle";
-import { pageGuidePrintConfig } from "./pageGuides";
+import { pageGuideMetrics, pageGuidePrintConfig } from "./pageGuides";
 import { Band, Pager, inSlice, padExtents, planSlices } from "./printSlices";
 import {
 	LineMark,
@@ -79,6 +79,7 @@ export interface ReadingHost {
 	 * the "Include ink in PDF export" toggle / "Default export style"; consumes the override.)
 	 */
 	printOptions(path: string): ExportOptions;
+	printLineTops?(path: string, lines: readonly string[]): ((line: number) => number) | undefined;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -117,6 +118,7 @@ interface Layout {
 	/** Tracks page positions across print sections, including forced continuation breaks. */
 	pager?: Pager;
 	fixedPageBreaks?: boolean;
+	editorTop?: (line: number) => number;
 	/** Viewport Y of the print root's top edge (page 1 start) for page-offset slicing. */
 	printTop?: number;
 	/** Optional per-render deduplication set so a stroke is never painted twice across sections. */
@@ -576,7 +578,7 @@ function setGap(el: HTMLElement, px: number, room = false, contentHeight?: numbe
 		// `px` is counted from the content's bottom; the spacer starts below the last child's bottom
 		// margin, so subtract what is already there (one layout read; only the last section).
 		const already = (sp.getBoundingClientRect().top - el.getBoundingClientRect().top) / sy - (contentHeight ?? 0);
-		sp.style.height = `${Math.max(0, Math.ceil(px - Math.max(0, already)))}px`;
+		sp.style.height = `${Math.max(0, px - Math.max(0, already))}px`;
 	} else el.style.marginBottom = `${px}px`;
 }
 
@@ -651,13 +653,25 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 
 	// Layout reads.
 	const elRect = el.getBoundingClientRect();
-	const [sx, sy] = elementScale(el, elRect);
+	// offsetHeight rounds fractional line boxes to integers. Interpreting that as zoom
+	// displaces a section near the bottom of an A4 sheet by tens of pixels.
+	const [sx, sy] = lay.print ? [1, 1] : elementScale(el, elRect);
 	const top = elRect.top;
+	const sectionTop = lay.printTop !== undefined ? Math.max(0, top - lay.printTop) : 0;
 	const left = elRect.left;
 	const height = contentBottom(el, top, sy);
 	const lh = lineHeightOf(el);
 	const marks = measureMarks(el, lines, lineStart, lineEnd, top, sy);
 	const yOf = (line: number) => lineTop(line, marks, lineStart, lineEnd, height, lh);
+	// Free drawings and paper text share the editor's coordinate system. Highlights
+	// and character anchors still follow the actual printed words after reflow.
+	const paperY = (line: number, offset: number) => {
+		if (!lay.editorTop) return yOf(line);
+		const y = lay.editorTop(line) - sectionTop;
+		// If preceding text wrapped past this mark, keep it with its host instead
+		// of clipping it above the section's first SVG.
+		return y + offset < 0 && y < 0 ? yOf(line) : y;
+	};
 	const target: InkTarget = lay.print ? "paper" : "screen";
 	const multiply = doc.body.classList.contains("theme-light") || lay.print;
 
@@ -696,7 +710,7 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 	// Plain ink in z-order (highlighters go to their own group beneath the pens).
 	for (const { s, line, charLine } of own) {
 		let x = 0;
-		let y = yOf(line);
+		let y = s.char ? yOf(line) : paperY(line, strokeTop(s));
 		let anchorTop = y;
 		let box = 0;
 		if (s.char && charLine !== undefined) {
@@ -710,29 +724,34 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 		}
 		// Document style: text rows are shorter/taller than the editor's; keep the ink's distance
 		// from its text proportional (the stroke itself is not scaled).
-		if (lay.yScale !== undefined && lay.yScale !== 1) y = scaleInkY(y, anchorTop, strokeCenterY(s), lay.yScale, box);
+		if ((!lay.fixedPageBreaks || s.char) && lay.yScale !== undefined && lay.yScale !== 1) {
+			y = scaleInkY(y, anchorTop, strokeCenterY(s), lay.yScale, box);
+		}
 		const band = { from: y + strokeTop(s), to: y + strokeBottom(s) };
 		addPath(s, pathOf(s), y, x, band);
 		inkBottom = Math.max(inkBottom, band.to);
 	}
 
 	const placedBoxes = boxes.map(({ box, line }) => {
-		const y = yOf(line) + box.y;
+		const y = paperY(line, box.y) + box.y;
 		const bottom = y + boxHeight(doc, box);
 		gPen.appendChild(renderBox(doc, box, y));
 		inkBottom = Math.max(inkBottom, bottom);
 		drawn++;
 		return { box, y, bottom };
 	});
-	const sectionTop = lay.printTop !== undefined ? Math.max(0, (top - lay.printTop) / sy) : 0;
 	const pager = lay.pager;
 	const sectionEnd = sectionTop + height;
 	const pageRoom = pager?.room(sectionEnd) ?? Infinity;
 	const firstRoom = lay.fixedPageBreaks && pager && sectionEnd > 0 && pageRoom === pager.pageHeight ? 0 : pageRoom;
 	const requestedRoom = requestedPages > 1 && pager ? requestedPages * pager.pageHeight - sectionEnd : 0;
 	// In guided print, cosmetic padding past a cut would create a trailing blank sheet.
-	const pad = atEnd && lay.fixedPageBreaks ? 0 : atEnd ? 2 : 4;
-	const inkRoom = reserveSpace(inkBottom, height, range.to - lineEnd, lh, { atEnd, pad });
+	const pad = lay.fixedPageBreaks ? 0 : atEnd ? 2 : 4;
+	// A shorter print line height can collapse the blank lines containing a drawing.
+	// Don't cap its continuation at the last printable blank line.
+	const inkRoom = lay.fixedPageBreaks && (atEnd || inkBottom - height > firstRoom)
+		? Math.max(0, inkBottom - height)
+		: reserveSpace(inkBottom, height, range.to - lineEnd, lh, { atEnd, pad });
 	// A text box that continues onto another sheet needs space for all its rows, even
 	// when there are fewer blank Markdown lines before the next section.
 	const boxRoom = placedBoxes.reduce((room, { bottom }) => {
@@ -775,14 +794,15 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 				setGap(el, 0, true, height, sy);
 			} else {
 				const firstSlice = plan.slices[0];
-				svg.setAttribute("height", String(Math.max(1, Math.ceil(height + firstSlice.to))));
-				setGap(el, Math.ceil(firstSlice.to - firstSlice.from), true, height, sy);
+				svg.setAttribute("height", String(Math.max(1, height + firstSlice.to)));
+				setGap(el, firstSlice.to - firstSlice.from, true, height, sy);
 			}
 			const startSlice = plan.breakFirst ? 0 : 1;
 			let lastSlice: HTMLElement | null = null;
 			for (let si = startSlice; si < plan.slices.length; si++) {
 				const slice = plan.slices[si];
-				const sliceH = Math.max(1, Math.ceil(slice.to - slice.from));
+				// Keep fractional cuts without rounding a floating-point residue up a full pixel.
+				const sliceH = Math.max(1, Math.round((slice.to - slice.from) * 1000) / 1000);
 				const div = el.createDiv({ cls: `${ROOM_CLASS} ${ROOM_SLICE_CLASS}`, attr: { "aria-hidden": "true" } });
 				div.style.height = `${sliceH}px`;
 				const sliceSvg = createReadingSvg(doc, `${SVG_CLASS} pl-reading-slice-svg`, w, sliceH, multiply, true);
@@ -1113,6 +1133,7 @@ export class ReadingInk {
 			// width so blocks wrap as they will on paper. Restored right after measuring.
 			const page = el.parentElement;
 			const prevWidth = page?.style.width ?? "";
+			page?.classList.add("pl-ink-print");
 			if (page) page.style.width = `${printAreaWidth(cfg)}px`;
 			try {
 				this.layoutPrint(el, file, text, ink, cfg, page, style);
@@ -1196,18 +1217,19 @@ export class ReadingInk {
 		return { blocks, hosts };
 	}
 
-	private drawHosts(container: HTMLElement, lines: readonly string[], hosts: Host[], ink: InkFile, yScale: number, pageHeight: number, printTop: number): void {
+	private drawHosts(container: HTMLElement, lines: readonly string[], hosts: Host[], ink: InkFile, yScale: number, pageHeight: number, printTop: number, editorTop?: (line: number) => number): void {
 		const { paperTemplate, includePaperInPdf } = this.paperOptions();
 		const printPaper = paperTemplate !== "none" && includePaperInPdf;
 		if (isEmptyInk(ink) && !printPaper) return;
 		const drawnIds = new Set<string>();
 		const fixedPageBreaks = this.host.getSettings().pageGuide !== "off";
 		const pager = new Pager(pageHeight);
+		const layout = { lines, print: true, yScale, pager, printTop, fixedPageBreaks, editorTop, drawnIds, paperTemplate, includePaperInPdf };
 		if (hosts.length === 0) {
 			// No metadata: the whole note as one block (proportional placement).
 			drawSection(
 				container,
-				{ lines, lineStart: 0, lineEnd: lines.length - 1, range: { from: 0, to: lines.length - 1 }, print: true, yScale, pager, printTop, fixedPageBreaks, drawnIds, paperTemplate, includePaperInPdf },
+				{ ...layout, lineStart: 0, lineEnd: lines.length - 1, range: { from: 0, to: lines.length - 1 } },
 				ink,
 			);
 			return;
@@ -1215,9 +1237,24 @@ export class ReadingInk {
 		hosts.forEach((h, i) => {
 			const nextStart = i + 1 < hosts.length ? hosts[i + 1].lineStart : lines.length;
 			const range = ownedRange(lines, h.lineStart, h.lineEnd, { nextStart, isFirst: i === 0 });
+			// Restore space lost to a hidden title or collapsed blank lines. Never pull
+			// text upwards over a preceding paragraph that wrapped taller in print.
+			if (editorTop && h.lineStart < lines.length) {
+				const target = printTop + editorTop(h.lineStart);
+				const initial = target - h.el.getBoundingClientRect().top;
+				if (initial > 0.5) {
+					const gap = container.createDiv({ cls: ROOM_CLASS, attr: { "aria-hidden": "true" } });
+					gap.style.height = `${initial}px`;
+					h.el.before(gap);
+					// Inserting the spacer separates adjoining paragraph margins.
+					const missing = target - h.el.getBoundingClientRect().top + initial;
+					if (missing > 0) gap.style.height = `${missing}px`;
+					else gap.remove();
+				}
+			}
 			drawSection(
 				h.el,
-				{ lines, lineStart: h.lineStart, lineEnd: h.lineEnd, range, print: true, yScale, pager, printTop, fixedPageBreaks, drawnIds, paperTemplate, includePaperInPdf },
+				{ ...layout, lineStart: h.lineStart, lineEnd: h.lineEnd, range },
 				ink,
 			);
 		});
@@ -1230,6 +1267,10 @@ export class ReadingInk {
 		const yScale = style === "document" ? inkYScale(lineHeightOf(container), this.editorLineHeight(file.path)) : 1;
 		const pageHeight = Math.floor(printAreaHeight(cfg) - PRINT_PAGE_CLEARANCE);
 		const printTop = (page ?? container).getBoundingClientRect().top;
-		this.drawHosts(container, lines, hosts, ink, yScale, pageHeight, printTop);
+		const guide = pageGuideMetrics(this.host.getSettings().pageGuide);
+		const hasDrawing = ink.textBoxes?.length || ink.strokes.some(s => !s.char && !s.text);
+		const editorTop = hasDrawing && guide && guide.height === pageHeight && guide.width === Math.round(printAreaWidth(cfg))
+			? this.host.printLineTops?.(file.path, lines) : undefined;
+		this.drawHosts(container, lines, hosts, ink, yScale, pageHeight, printTop, editorTop);
 	}
 }
