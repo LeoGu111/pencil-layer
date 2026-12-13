@@ -6,7 +6,7 @@
  * to their anchor line, whose overlay top the caller passes (`topOf`) — as in lasso.ts.
  */
 import { hitTestStrokeSegment } from "./geometry";
-import { selectInLasso } from "./lasso";
+import { pointInPolygon, selectInLasso } from "./lasso";
 import type { Stroke, Tool } from "./model";
 
 type XY = [number, number];
@@ -44,8 +44,8 @@ export function selectInRect<S extends Pick<Stroke, "points">>(
 }
 
 /** Is (x, y) within `tol` px of the stroke's centerline (plus half its width)? */
-export function strokeNear(s: Pick<Stroke, "points" | "size" | "tool" | "style">, top: number, x: number, y: number, tol = CLICK_TOLERANCE): boolean {
-	return hitTestStrokeSegment(s, x, y, x, y, tol, 0, top);
+export function strokeNear(s: Pick<Stroke, "points" | "size" | "tool" | "style" | "fill">, top: number, x: number, y: number, tol = CLICK_TOLERANCE): boolean {
+	return (!!s.fill && pointInPolygon(x, y - top, s.points)) || hitTestStrokeSegment(s, x, y, x, y, tol, 0, top);
 }
 
 /**

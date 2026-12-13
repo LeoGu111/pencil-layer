@@ -289,6 +289,17 @@ describe("mergeStrokes", () => {
 describe("shape metadata", () => {
 	const base = { id: "s", tool: "pen", color: "ink", size: 1.6, style: "ball", anchor: { line: 0, hash: "x" }, points: [[0, 0, 0.5], [10, 0, 0.5]] };
 
+	it("round-trips optional fill on closed shapes and rejects invalid fills", () => {
+		const strokes = [
+			{ ...base, shape: "rectangle", fill: "light" },
+			{ ...base, id: "b", shape: "circle", fill: "solid" },
+			{ ...base, id: "c", shape: "line", fill: "solid" },
+			{ ...base, id: "d", shape: "ellipse", fill: "invalid" },
+		];
+		const ink = parseInkFile(JSON.stringify({ version: 1, contentWidth: 700, strokes }));
+		expect(parseInkFile(serializeInkFile(ink)).strokes.map(s => s.fill)).toEqual(["light", "solid", undefined, undefined]);
+	});
+
 	it("round-trips a valid shape kind", () => {
 		const ink = parseInkFile(JSON.stringify({ version: 1, contentWidth: 700, strokes: [{ ...base, shape: "rectangle" }] }));
 		expect(ink.strokes[0].shape).toBe("rectangle");

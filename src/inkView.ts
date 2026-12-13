@@ -21,14 +21,14 @@ import { EditorView, PluginValue, ViewPlugin, ViewUpdate } from "@codemirror/vie
 import type { Extension, Text } from "@codemirror/state";
 import { Platform, editorInfoField } from "obsidian";
 import { BOX_WIDTH, PaperTextLayer, boxHeight } from "./paperText";
-import { InkFile, PaperTextBox, PenStyle, Point, Stroke, Tool, hashLine, isEmptyInk, newId, penStyleOf, resolveAnchor } from "./model";
+import { InkFile, PaperTextBox, PenStyle, Point, Stroke, Tool, canFillShape, hashLine, isEmptyInk, newId, penStyleOf, resolveAnchor } from "./model";
 import { BBox, bbox, dashArray, hitTestStrokeSegment, isCenterline, isDashed, strokeToPath } from "./geometry";
 import type { AssistantLaunchOptions } from "./aiAssistant";
 import { computedStyleOf, docOf, isDomElement, isDomNode, svgEl, winOf } from "./dom";
 import { FormulaBarController } from "./formulaBarView";
 import { GeometryGuideController } from "./geometryGuideView";
 import { CanvasHudController } from "./hudView";
-import { GRAPHITE_FILTER_ID, meanPressure, strokePaintSpec } from "./inkStyle";
+import { fillOpacity, GRAPHITE_FILTER_ID, meanPressure, strokePaintSpec } from "./inkStyle";
 import { SelectionMenuController } from "./menuView";
 import { type EditorSheets, pageGuideMetrics } from "./pageGuides";
 import { PageGuidesController } from "./pageGuidesView";
@@ -180,7 +180,7 @@ const SEL_PAD = 6;
 const HANDLE_HIT = 18;
 const ROT_STEM_LEN = 26;
 const DUPLICATE_OFFSET = 16;
-/** A finger tap (for "tap outside → deselect"): max duration (ms) and movement (px). */
+/** A finger tap to select or deselect: max duration (ms) and movement (px). */
 const FINGER_TAP_MS = 300;
 const FINGER_TAP_MOVE = 10;
 /** Multi-finger undo/redo tap thresholds. */
@@ -265,11 +265,13 @@ interface CachedTransform {
  * Paint an ink path element: ballpoint/dashed pens are stroked centerlines, everything else is a
  * filled outline. `color` is a stroke color value ("ink" or CSS).
  */
-function paint(el: SVGPathElement, s: Pick<Stroke, "tool" | "style" | "size" | "color" | "tilts"> & { points?: readonly Point[] }): void {
+function paint(el: SVGPathElement, s: Pick<Stroke, "tool" | "style" | "size" | "color" | "tilts" | "fill"> & { points?: readonly Point[] }): void {
 	const color = cssColor(s.color, s.tool);
 	const centerline = isCenterline(s);
 	const spec = strokePaintSpec(s.tool, penStyleOf(s), s.points ? meanPressure(s.points) : undefined);
-	el.setCssProps({ fill: centerline ? "none" : color, stroke: centerline ? color : "" });
+	el.setCssProps({ fill: centerline && !s.fill ? "none" : color, stroke: centerline ? color : "" });
+	if (s.fill) el.setAttribute("fill-opacity", String(fillOpacity(s.fill)));
+	else el.removeAttribute?.("fill-opacity");
 	if (spec.opacity < 1) el.setAttribute("opacity", String(spec.opacity));
 	else el.removeAttribute?.("opacity");
 	if (spec.multiplyLight) el.setAttribute("data-multiply", "1");
@@ -394,6 +396,7 @@ interface DrawInput extends TapTrack {
 	/** Snapped shape being adjusted while the pen stays down. */
 	snap: { spec0: ShapeSpec; spec: ShapeSpec; p0: XY; pen: XY | null } | null;
 	geometry: DrawGeometry | null;
+	fill?: Stroke["fill"];
 	/** Straight-line highlighter: the start point (points = start → pen). */
 	straight: XY | null;
 	lastScribbleCheck: number;
@@ -578,6 +581,7 @@ export class InkView implements PluginValue {
 	private penNearTimer = 0;
 	private pendingTap: PendingTap | null = null;
 	private lastTool: ActiveTool | null = null;
+	private lastPaperInput: PencilSettings["paperInput"] | null = null;
 	private pageSwipe: Touch | null = null;
 	/** Multi-finger tap tracking for 2-finger Undo / 3-finger Redo. */
 	private multiTouch: { downAt: number; starts: Map<number, XY>; maxMove: number } | null = null;
@@ -590,7 +594,7 @@ export class InkView implements PluginValue {
 	/** Lasso selection (strokes on the canvas) and the live drag transform. */
 	private selection: Stroke[] | null = null;
 	private dragT: SelectionTransform | null = null;
-	/** Finger down outside the selection: a quick tap deselects (a scroll does not). */
+	/** Only a short, single-finger tap may change the selection. */
 	private fingerTap: { id: number; x: number; y: number; t: number } | null = null;
 	private noteEnabled = true;
 	/** [Stage C] Highlighter strokes snapped to typed text (textHighlightView.ts). */
@@ -608,7 +612,6 @@ export class InkView implements PluginValue {
 	) {
 		const doc = docOf(view);
 		this.svg = svgEl(doc, "svg", "ink-pages-overlay");
-		this.svg.setAttribute("aria-hidden", "true");
 		if (!Platform.isIosApp) ensureGraphiteFilter(this.svg, doc);
 		this.gHl = svgEl(doc, "g", "pl-hl");
 		this.gHlLive = svgEl(doc, "g", "pl-hl pl-live");
@@ -741,6 +744,8 @@ export class InkView implements PluginValue {
 				return { anchor, x: Math.max(0, Math.min(x, right)), y: y - top };
 			},
 			box => { if (this.path) this.store.setTextBox(this.path, box); });
+		// The text box editor must remain accessible when it takes keyboard focus.
+		for (const group of [this.gHl, this.gHlLive, this.gPen, this.gPenLive]) group.setAttribute("aria-hidden", "true");
 		this.svg.append(this.pageGuides.group, this.gHl, this.gHlLive, this.geometryGuides.group, this.gPen, this.gPenLive, this.gUi, this.boxLayer.group);
 		this.zoomCtrl = new ZoomController(view, this.svg, {
 			getOverlayGeo: () => this.geo,
@@ -866,6 +871,12 @@ export class InkView implements PluginValue {
 		if (this.pendingTap && this.lastTool !== null && this.lastTool !== s.tool) {
 			this.flushPendingTap();
 		}
+		if (this.lastPaperInput !== s.paperInput || this.lastTool !== s.tool) {
+			this.boxLayer.close();
+			this.tapToType.clearNavTap();
+			this.fingerTap = null;
+		}
+		this.lastPaperInput = s.paperInput;
 		this.lastTool = s.tool;
 		const enabled = !this.path || this.host.isNoteEnabled?.(this.path) !== false;
 		if (!enabled && this.noteEnabled) {
@@ -902,7 +913,7 @@ export class InkView implements PluginValue {
 		if (this.selMenu.isOpen && (!selecting || !s.inkVisible)) this.selMenu.close();
 		if (draws) this.formulaBar.refreshForSettings(s);
 		else this.formulaBar.reset();
-		if (!this.usesTextBoxes()) this.boxLayer.close();
+		if (!this.usesTextBoxes() && !this.fingerSelects()) this.boxLayer.close();
 		this.scheduleRender();
 	}
 
@@ -1359,7 +1370,7 @@ export class InkView implements PluginValue {
 
 		const ink = this.path ? this.store.get(this.path) : undefined;
 		const boxes = ink?.textBoxes ?? [];
-		this.boxLayer.render(boxes, boxes.map(box => this.boxTop(box)), this.usesTextBoxes());
+		this.boxLayer.render(boxes, boxes.map(box => this.boxTop(box)), this.usesTextBoxes() || this.fingerSelects());
 		if (!ink || !settings.inkVisible) {
 			if (this.rendered.size) {
 				this.rendered.clear();
@@ -1468,7 +1479,27 @@ export class InkView implements PluginValue {
 	private usesTextBoxes(): boolean {
 		if (!this.noteEnabled || !this.path || !this.store.isLoaded(this.path)) return false;
 		const s = this.host.getSettings();
-		return s.inkVisible && (Platform.isIosApp || s.paperInput === "text");
+		return s.inkVisible && s.paperInput === "text";
+	}
+
+	private fingerSelects(): boolean {
+		const s = this.host.getSettings();
+		return (Platform.isIosApp || Platform.isMobile) && s.paperInput === "ink" && s.inkVisible && !s.verticalSpace;
+	}
+
+	private selectAtFinger(clientX: number, clientY: number): void {
+		this.clearSelection();
+		this.selMenu.close();
+		if (!this.path || !this.store.isLoaded(this.path)) return;
+		this.applyGeometry(this.readGeometry(this.view));
+		const [x, y] = this.clientToOverlay(clientX, clientY, this.svg.getBoundingClientRect());
+		if (this.boxLayer.selectAt(x, y)) return;
+		const stroke = this.strokeAt(x, y);
+		if (stroke) {
+			this.setSelection([stroke]);
+			this.selMenu.showSelection();
+			this.host.deskSelectionMade(this);
+		}
 	}
 
 	private openTextBox(clientX: number, clientY: number): boolean {
@@ -1571,7 +1602,10 @@ export class InkView implements PluginValue {
 
 	private readonly onTouch = (e: TouchEvent): void => {
 		if (!this.noteEnabled) return;
-		if (e.touches.length > 1 || e.type === "touchcancel") this.tapToType.clearNavTap();
+		if (e.touches.length > 1 || e.type === "touchcancel") {
+			this.fingerTap = null;
+			this.tapToType.clearNavTap();
+		}
 		let stylus = false;
 		const direct: { x: number; y: number }[] = [];
 		for (let i = 0; i < e.changedTouches.length; i++) {
@@ -1645,7 +1679,6 @@ export class InkView implements PluginValue {
 		// Track strict 2-finger tap (Undo) / 3-finger tap (Redo) on the canvas when idle.
 		if (!this.active && !this.geometryGuides.isManipulating()) {
 			if (e.touches.length > 1) {
-				this.tapToType.clearNavTap();
 				// touches spans the whole window, including other notes in a split pane.
 				for (let i = 0; i < e.touches.length; i++) {
 					const target = e.touches[i].target;
@@ -1867,6 +1900,7 @@ export class InkView implements PluginValue {
 	}
 
 	private readonly onPointerDown = (e: PointerEvent): void => {
+		this.fingerTap = null;
 		if (!this.noteEnabled || this.isUiTarget(e.target, e.pointerType)) return;
 		if (e.pointerType === "touch") {
 			this.setPenNear(false);
@@ -1900,6 +1934,7 @@ export class InkView implements PluginValue {
 		}
 		if (!this.path || !this.store.isLoaded(this.path)) return;
 		this.boxLayer.close();
+		if (this.selection && this.host.getSettings().tool !== "lasso") this.clearSelection();
 		if (e.pointerType === "pen") this.lastActivePenAt = performance.now();
 		this.hideHoverReticle();
 		// Clean up any unused tap-to-type padding before starting a stroke.
@@ -1996,6 +2031,8 @@ export class InkView implements PluginValue {
 		const geometry: DrawGeometry | null = compass ? { kind: "compass", drag: compass } : shape === "freehand" ? null : {
 			kind: "shape", shape, start: edge ? projectToInfiniteEdge([x, y], edge) : [x, y], edge, end: null,
 		};
+		const fill = geometry?.kind === "shape" && canFillShape(geometry.shape) && settings.shapeFill !== "none"
+			? settings.shapeFill : undefined;
 		const el = svgEl(svgDoc, "path");
 		const tilt = settings.tiltShading ? pointerTilt(e) : 0;
 		// Geometry/ruler strokes render snapped shapes without tilt outlines; never strip their live stroke!
@@ -2003,7 +2040,7 @@ export class InkView implements PluginValue {
 		const pressureSmoother = new PressureSmoother();
 		const smoothedP = pressureSmoother.push(p);
 		const hasRealPressure = pen && e.pressure > 0 && e.pressure !== 0.5;
-		paint(el, hasTilt ? { ...params, tilts: [tilt], points: [[x, y, smoothedP]] } : { ...params, points: [[x, y, smoothedP]] });
+		paint(el, hasTilt ? { ...params, tilts: [tilt], points: [[x, y, smoothedP]] } : { ...params, fill, points: [[x, y, smoothedP]] });
 		(tool === "highlighter" ? this.gHlLive : this.gPenLive).appendChild(el);
 		const smoother = new StrokeSmoother(SMOOTHING_PARAMS[settings.smoothing]);
 		smoother.push(x, y, smoothedP, eventTime(e));
@@ -2012,6 +2049,7 @@ export class InkView implements PluginValue {
 			kind: "draw",
 			...track,
 			...params,
+			fill,
 			points: smoother.points,
 			smoother,
 			curve: !hasTilt && isCenterline(params) ? new CurveBuilder() : null,
@@ -2050,20 +2088,24 @@ export class InkView implements PluginValue {
 	private onOtherPointerDown(e: PointerEvent): void {
 		if (this.active) return;
 		if (e.pointerType === "mouse" && e.button !== 0) return;
-		if (!this.selection) {
+		const finger = e.pointerType === "touch" && this.fingerSelects();
+		if (finger && (!e.isPrimary || this.isInteractiveEditorTarget(e.target))) return;
+		if (!this.selection && !finger) {
 			this.tapToType.trackPointerDown(e);
 			return;
 		}
 		this.tapToType.clearNavTap();
-		this.applyGeometry(this.readGeometry(this.view));
-		const [x, y] = this.toOverlay(e, this.svg.getBoundingClientRect());
-		const hit = this.hitSel(x, y);
-		if (hit) {
-			e.preventDefault();
-			e.stopPropagation();
-			this.capture(e.pointerId);
-			this.startDrag(e.pointerId, hit, x, y);
-			return;
+		if (this.selection) {
+			this.applyGeometry(this.readGeometry(this.view));
+			const [x, y] = this.toOverlay(e, this.svg.getBoundingClientRect());
+			const hit = this.hitSel(x, y);
+			if (hit) {
+				e.preventDefault();
+				e.stopPropagation();
+				this.capture(e.pointerId);
+				this.startDrag(e.pointerId, hit, x, y);
+				return;
+			}
 		}
 		if (e.pointerType === "touch") {
 			this.fingerTap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() };
@@ -2091,6 +2133,10 @@ export class InkView implements PluginValue {
 	private readonly onPointerMove = (e: PointerEvent): void => {
 		if (!this.noteEnabled) return;
 		this.tapToType.trackPointerMove(e);
+		const ft = this.fingerTap;
+		if (ft && ft.id === e.pointerId && Math.hypot(e.clientX - ft.x, e.clientY - ft.y) >= FINGER_TAP_MOVE) {
+			this.fingerTap = null;
+		}
 		if (this.host.getSettings().paperInput !== "ink") return;
 		const a = this.active;
 		if (!a && e.pointerType === "mouse") this.onDeskHover(e); // [Stage F] cursor feedback
@@ -2222,7 +2268,12 @@ export class InkView implements PluginValue {
 				performance.now() - ft.t < FINGER_TAP_MS &&
 				Math.hypot(e.clientX - ft.x, e.clientY - ft.y) < FINGER_TAP_MOVE
 			) {
-				this.clearSelection();
+				if (this.fingerSelects() && !this.active) {
+					this.suppressUntil = performance.now() + SUPPRESS_MS;
+					this.selectAtFinger(e.clientX, e.clientY);
+				} else {
+					this.clearSelection();
+				}
 			}
 		}
 		const a = this.active;
@@ -2454,13 +2505,14 @@ export class InkView implements PluginValue {
 	}
 
 	/** The stroke being drawn as path input (snapped shapes keep straight segments). */
-	private drawShape(a: DrawInput, tilts?: number[]): Pick<Stroke, "tool" | "size" | "style" | "points" | "shape" | "tilts"> {
+	private drawShape(a: DrawInput, tilts?: number[]): Pick<Stroke, "tool" | "size" | "style" | "points" | "shape" | "fill" | "tilts"> {
 		return {
 			tool: a.tool,
 			size: a.size,
 			style: a.style,
 			points: a.points,
 			...(a.snap ? { shape: a.snap.spec.kind } : {}),
+			...(a.fill ? { fill: a.fill } : {}),
 			...(tilts ? { tilts } : {}),
 		};
 	}
@@ -2573,6 +2625,7 @@ export class InkView implements PluginValue {
 			points: a.points.map((p): Point => [p[0], p[1] - top, p[2]]),
 			...(tilts ? { tilts } : {}),
 			...(a.snap ? { shape: a.snap.spec.kind } : {}),
+			...(a.fill ? { fill: a.fill } : {}),
 			pos,
 		};
 		// [Stage H] over typed text: follow the character under it (or the stroke just drawn).
@@ -2718,7 +2771,7 @@ export class InkView implements PluginValue {
 			const group = s.tool === "highlighter" ? this.gHlLive : this.gPenLive;
 			const els = next.map((pts) => {
 				const el = svgEl(svgDoc, "path");
-				paint(el, { ...s, points: pts });
+				paint(el, { ...s, fill: undefined, points: pts });
 				el.setAttribute("d", strokeToPath({ tool: s.tool, size: s.size, style: s.style, points: pts, ...(s.shape ? { shape: "polyline" as const } : {}) }));
 				group.appendChild(el);
 				return el;
@@ -3149,13 +3202,14 @@ export class InkView implements PluginValue {
 		return t ? transformPoints(s.points, top, t, x) : s.points.map((p): Point => [p[0] + x, p[1] + top, p[2]]);
 	}
 
-	private copyProps(s: Stroke, t: SelectionTransform | null, patch: Partial<Stroke> = {}): Pick<Stroke, "tool" | "color" | "size" | "style" | "shape" | "tilts"> {
+	private copyProps(s: Stroke, t: SelectionTransform | null, patch: Partial<Stroke> = {}): Pick<Stroke, "tool" | "color" | "size" | "style" | "shape" | "fill" | "tilts"> {
 		return {
 			tool: s.tool,
 			color: s.color,
 			size: t ? scaledSize(s.size, t) : s.size,
 			...(s.style ? { style: s.style } : {}),
 			...(s.shape ? { shape: s.shape } : {}),
+			...(s.fill ? { fill: s.fill } : {}),
 			...(s.tilts ? { tilts: s.tilts.slice() } : {}),
 			...patch,
 		};
@@ -3175,7 +3229,7 @@ export class InkView implements PluginValue {
 	}
 
 	/** A new stroke (new id) from overlay-space points, anchored to the line under its top. */
-	private anchoredStroke(props: Pick<Stroke, "tool" | "color" | "size" | "style" | "shape" | "tilts">, pts: readonly Point[]): Stroke {
+	private anchoredStroke(props: Pick<Stroke, "tool" | "color" | "size" | "style" | "shape" | "fill" | "tilts">, pts: readonly Point[]): Stroke {
 		const { anchor, pos, top } = this.anchorFor(pts);
 		return {
 			id: newId(),
@@ -3184,6 +3238,7 @@ export class InkView implements PluginValue {
 			size: props.size,
 			...(props.style ? { style: props.style } : {}),
 			...(props.shape ? { shape: props.shape } : {}),
+			...(props.fill ? { fill: props.fill } : {}),
 			...(props.tilts ? { tilts: props.tilts } : {}),
 			anchor,
 			points: pts.map((p): Point => [p[0], p[1] - top, p[2]]),

@@ -27,7 +27,7 @@ import { InkFile, PaperTextBox, Stroke, emptyInk, isEmptyInk, penStyleOf, resolv
 import type { PencilSettings } from "./settings";
 import { boxHeight, renderBox } from "./paperText";
 import { InkTarget, PAPER_INK, inkColor } from "./inkColor"; // [Stage L]
-import { GRAPHITE_FILTER_ID, meanPressure, strokePaintSpec } from "./inkStyle";
+import { fillOpacity, GRAPHITE_FILTER_ID, meanPressure, strokePaintSpec } from "./inkStyle";
 import { PaperTemplate, paperPatternSpec } from "./paperTemplate";
 import type { InkStore } from "./store";
 import { Row, mergeRows, rowsPath } from "./textHighlight";
@@ -518,7 +518,7 @@ function appendReadingDefs(
 /** Paint an ink path like the editor overlay (centerline pens stroked, everything else filled). */
 function paintPath(
 	el: SVGPathElement,
-	s: Pick<Stroke, "tool" | "style" | "size" | "color" | "points">,
+	s: Pick<Stroke, "tool" | "style" | "size" | "color" | "points" | "fill">,
 	target: InkTarget,
 ): boolean {
 	// [Stage L] theme-adaptive on screen (CSS variables), black on white paper in print.
@@ -532,7 +532,8 @@ function paintPath(
 	if (useGraphite) el.setAttribute("filter", `url(#${GRAPHITE_FILTER_ID})`);
 	else el.removeAttribute("filter");
 	if (isCenterline(s)) {
-		el.setAttribute("fill", "none");
+		el.setAttribute("fill", s.fill ? color : "none");
+		if (s.fill) el.setAttribute("fill-opacity", String(fillOpacity(s.fill)));
 		el.setAttribute("stroke", color);
 		el.setAttribute("stroke-width", String(s.size));
 		el.setAttribute("stroke-linecap", "round");
@@ -545,7 +546,7 @@ function paintPath(
 	// Presentation attributes can't hold var(): the theme color goes into the style.
 	if (color.startsWith("var(")) {
 		if (isCenterline(s)) el.style.stroke = color;
-		else el.style.fill = color;
+		if (!isCenterline(s) || s.fill) el.style.fill = color;
 	}
 	return useGraphite;
 }

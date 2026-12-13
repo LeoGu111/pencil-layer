@@ -1180,6 +1180,23 @@ body.theme-dark {
 	transition: transform 0.1s ease, background-color 0.12s ease;
 }
 
+.ink-pages-toolbar .pl-shape-fill .pl-seg-item::before {
+	content: "";
+	width: 14px;
+	height: 14px;
+	border: 2px solid var(--pl-fill-color);
+	border-radius: 4px;
+	margin-inline-end: 6px;
+}
+
+.ink-pages-toolbar .pl-shape-fill .pl-seg-item:nth-child(2)::before {
+	background: color-mix(in srgb, var(--pl-fill-color) 25%, transparent);
+}
+
+.ink-pages-toolbar .pl-shape-fill .pl-seg-item:nth-child(3)::before {
+	background: var(--pl-fill-color);
+}
+
 .ink-pages-toolbar .pl-feel-stroke {
 	width: 36px;
 	height: 18px;
@@ -2876,6 +2893,9 @@ body.theme-light {
 .pl-paper-text text { white-space: pre; font: 15px monospace; fill: var(--text-normal, #222); }
 .pl-box-layer.is-editable .pl-paper-text rect { stroke: var(--background-modifier-border); }
 .pl-box-editor { pointer-events: all; display: block; }
+.pl-box-editor.is-selected,
+.pl-box-editor.is-selected textarea { pointer-events: none; }
+.pl-box-editor.is-selected button { pointer-events: auto; }
 .pl-box-editor textarea {
 	display: block;
 	width: 100%;

@@ -36,7 +36,7 @@ Ink Pages is a standalone Obsidian plugin based on [Pencil Layer](https://github
 
 ## Features
 
-- **The pen always draws, the finger always scrolls.** An Apple Pencil, Surface Pen or other active stylus draws. Touch scrolls, pinch-zooms, and taps as usual (tap empty space to place the typing caret). The keyboard keeps typing at the cursor, and drawing never moves the cursor or takes focus.
+- **The pen always draws, the finger always scrolls.** An Apple Pencil, Surface Pen or other active stylus draws. On mobile, tap ink to select it, swipe to scroll, or pinch to zoom. The keyboard keeps typing at the cursor, and drawing never moves the cursor or takes focus.
 - **Ink follows your text.** Strokes are anchored to the line they were drawn on, and ink drawn over words stays on those words when the paragraph re-wraps.
 - **Floating toolbar.** It has undo and redo, pen, eraser, highlighter, lasso, ruler/set square/compass, geometry & page guides, Formula mode (`fx`), Gemini AI assistant, pen presets and colors, and a ⋯ menu. You can drag it to any edge, collapse it, or snap it to a preset position.
 - **Pen.** Thin, dashed and thick presets, seven colors, five pen feels (**Ballpoint**, **Fountain pen**, **Pencil**, **Marker**, **Calligraphy**), **Tilt shading (Neigung)**, and adjustable smoothing.
@@ -92,7 +92,7 @@ Install the plugin on each device (or let Obsidian Sync sync your plugins: **Set
 ## Getting started
 
 1. Open a note in the editor (Live Preview or Source mode). The floating toolbar appears at the bottom of the note.
-2. **Write with your pen** anywhere on the note. Scroll with your finger or pinch with two fingers to zoom. On iPad, tap with your finger to place or edit a text box. On desktop, select **T** in the toolbar first.
+2. **Write with your pen** anywhere on the note. Scroll with your finger or pinch with two fingers to zoom. Select **T** and tap the page to place a text box. Tap **T** again to return to drawing. In drawing mode on iPad, a finger tap selects a stroke, shape or text box. Tap the selected box again to edit it, or tap empty space to deselect.
 3. Pick a tool on the toolbar. **Tap the active tool again** to open its options.
 4. Use **Undo / Redo** on the toolbar for ink. Editor undo (Ctrl/Cmd+Z) undoes text.
 
@@ -173,7 +173,7 @@ Draw a shape and **keep the pen still** at the end (0.5 s by default). The strok
 
 #### Geometry button
 
-Use **Shapes** to select Freehand, Line, Arrow, Rectangle, Ellipse, Triangle or Circle. Tap **Pen** to return to freehand writing.
+Use **Shapes** to select Freehand, Line, Arrow, Rectangle, Ellipse, Triangle or Circle. For a rectangle, ellipse, triangle or circle, choose **Fill · pen color** in the same menu. **None** draws the outline, **Light** fills it at 25% opacity, and **Solid** uses the full pen color. Drag on the page to draw. The choice is saved on this device for future closed shapes drawn with **Shapes**. Tap **Pen** to return to freehand writing.
 
 #### Ruler, set square, and compass
 
@@ -214,7 +214,7 @@ Tap the active pen to find **Saved pens**. Tap a favorite to recall its width, c
 
 - Ink anchored to a line moves with that line when you type or delete above it. If the line itself is edited or moved, the ink finds it again by its content.
 - Ink drawn over words (an arrow pointing at a word, a circle around a term) stays on those words when the paragraph re-wraps at another window width.
-- Tap empty space with a finger (or click passively) to place the typing caret at that position (`tapToType`), even below the last line of the note.
+- On desktop, click passively to place the typing caret at that position (`tapToType`), even below the last line of the note.
 - Keep **Readable line length** on (Obsidian's Editor settings) so drawings line up the same way on every device.
 
 ### Screenshots

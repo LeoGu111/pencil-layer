@@ -9,7 +9,7 @@
  *    highlighter snap-to-text, lasso filter) are per device, kept in `app.saveLocalStorage` — e.g.
  *    the toolbar can be shown on the iPad and hidden on the Mac.
  */
-import type { PenStyle, Tool } from "./model";
+import type { PenStyle, ShapeFill, Tool } from "./model";
 import { SMOOTHING_LEVELS, SmoothingLevel } from "./smoothing";
 import { DRAW_SHAPES, DrawShape, SNAP_HOLD_MS } from "./shapes";
 import { DOC_FONTS, DocFont, EXPORT_STYLES, ExportStyle } from "./docStyle";
@@ -143,6 +143,7 @@ export interface LocalSettings {
 	 */
 	penDevice: boolean;
 	penShape: DrawShape;
+	shapeFill: "none" | ShapeFill;
 	/** Straight ruler (Lineal) guide active on canvas. */
 	ruler: boolean;
 	/** Straight ruler rotation angle in degrees [0, 360). */
@@ -193,6 +194,7 @@ export const LOCAL_KEYS: readonly (keyof LocalSettings)[] = [
 	"toolbarCollapsed",
 	"toolbarEdge",
 	"penShape",
+	"shapeFill",
 	"ruler",
 	"rulerAngle",
 	"setSquare",
@@ -384,6 +386,7 @@ export function defaultLocal(_isMobile: boolean): LocalSettings {
 		toolbarCollapsed: false,
 		toolbarEdge: "bottom",
 		penShape: "freehand",
+		shapeFill: "none",
 		ruler: false,
 		rulerAngle: 0,
 		setSquare: false,
@@ -599,6 +602,7 @@ export function sanitizeLocal(raw: unknown, isMobile: boolean): LocalSettings {
 		toolbarCollapsed: bool(r.toolbarCollapsed, d.toolbarCollapsed),
 		toolbarEdge: oneOf(EDGES, r.toolbarEdge, d.toolbarEdge),
 		penShape: oneOf(DRAW_SHAPES, r.penShape, d.penShape),
+		shapeFill: r.shapeFill === "light" || r.shapeFill === "solid" ? r.shapeFill : "none",
 		ruler: r.compass !== true && r.setSquare !== true && bool(r.ruler, d.ruler),
 		rulerAngle: typeof r.rulerAngle === "number" && Number.isFinite(r.rulerAngle)
 			? ((Math.round(r.rulerAngle * 2) / 2 % 360) + 360) % 360 : d.rulerAngle,

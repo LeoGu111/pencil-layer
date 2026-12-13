@@ -84,6 +84,7 @@ export class PaperTextLayer {
 	readonly group: SVGGElement;
 	private readonly labels: SVGGElement;
 	private editor: SVGForeignObjectElement | null = null;
+	private selectedId: string | null = null;
 	private lastBoxes?: PaperTextBox[];
 	private lastTops: number[] = [];
 
@@ -96,16 +97,23 @@ export class PaperTextLayer {
 	}
 
 	openAt(x: number, y: number): void {
+		if (!this.selectAt(x, y, true)) this.edit({ id: newId(), ...this.locate(x, y), value: "" }, y);
+	}
+
+	/** Selection shows the move handle without opening the keyboard or creating a new box. */
+	selectAt(x: number, y: number, focus = false): boolean {
+		const previous = this.selectedId;
+		this.close();
 		const boxes = this.lastBoxes ?? [];
 		for (let i = boxes.length - 1; i >= 0; i--) {
 			const box = boxes[i];
 			const top = this.lastTops[i];
 			if (x >= box.x && x <= box.x + BOX_WIDTH && y >= top && y <= top + boxHeight(this.doc, box)) {
-				this.edit(box, top);
-				return;
+				this.edit(box, top, focus || previous === box.id);
+				return true;
 			}
 		}
-		this.edit({ id: newId(), ...this.locate(x, y), value: "" }, y);
+		return false;
 	}
 
 	render(boxes: PaperTextBox[], tops: number[], editable: boolean): void {
@@ -120,11 +128,11 @@ export class PaperTextLayer {
 	close(): void {
 		const editor = this.editor;
 		this.editor = null;
+		this.selectedId = null;
 		editor?.remove();
 	}
 
-	private edit(box: PaperTextBox, top: number): void {
-		this.close();
+	private edit(box: PaperTextBox, top: number, focus = true): void {
 		const editor = this.editor = svgEl(this.doc, "foreignObject", "pl-box-editor");
 		const field = this.doc.createElement("textarea");
 		field.setAttribute("aria-label", "Page text box");
@@ -170,6 +178,15 @@ export class PaperTextLayer {
 		field.onblur = () => { if (this.editor === editor) this.close(); };
 		editor.append(field, handle);
 		this.group.appendChild(editor);
-		field.focus();
+		if (focus) {
+			field.focus();
+		} else {
+			// A synthetic click may target the newly inserted field after touchend.
+			// Keep taps on the canvas until a second complete tap on this box.
+			this.selectedId = box.id;
+			editor.classList.add("is-selected");
+			field.readOnly = true;
+			field.tabIndex = -1;
+		}
 	}
 }

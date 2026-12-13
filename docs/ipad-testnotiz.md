@@ -54,9 +54,13 @@ Hänge ein drittes Blatt an und lass es leer. Die PDF soll jetzt genau drei Seit
 
 Für den automatisierten Vergleich am Rechner brauchst du Chrome, Poppler (`pdfinfo` und `pdftoppm`) und `playwright-core` (`npm install --no-save playwright-core`). Starte im Projektordner `node scripts/zoom-check/check-pdf.cjs`. Der Test vergleicht Editor, Lesemodus und Druckansicht, zählt die Seiten der PDFs in `dist/pdf-check` und misst die Position des grünen Strichs. Der Test auf dem iPad bleibt erforderlich.
 
+## Auswahl und Füllung
+
+Öffne **Shapes → Rectangle**. Wähle unter **Fill · pen color** zuerst **Light** und ziehe mit dem Pencil ein Rechteck auf. Scrolle direkt danach mit einem Finger. Tippe in die Fläche, verschiebe die Auswahl und tippe daneben. Probiere **Solid** mit einem Kreis und **None** mit einem Dreieck. Prüfe, ob ein Pfeil auch bei **Solid** offen bleibt. Vergleiche die Formen nach dem erneuten Öffnen im Editor, im Lesemodus und in der PDF.
+
 ## Textfelder auf Paper
 
-Tippe mit einem Finger neben die Rechnung und gib „12,5 mA“ ein. Tippe das Feld erneut an, ändere den Wert und verschiebe es am Griff unter dem Text. Zeichne mit dem Pencil neben dem Feld und scrolle direkt danach mit einem Finger. Setze auf dem zweiten Blatt ein weiteres Feld. Öffne die Notiz erneut und vergleiche die Positionen im Editor, im Lesemodus und in der exportierten PDF.
+Tippe neben die Rechnung. Es soll weder ein Textfeld noch eine Tastatur erscheinen. Wähle **T**. Die Leiste und die Farben sollen an ihrem Platz bleiben. Tippe neben die Rechnung und gib „12,5 mA“ ein. Tippe erneut auf **T**. Wähle mit einem Fingertipp das Feld aus und verschiebe es am Griff. Erst ein weiterer Tipp auf das Feld soll die Tastatur öffnen. Zeichne mit dem Pencil neben dem Feld und scrolle direkt danach mit einem Finger. Setze auf dem zweiten Blatt ein weiteres Feld. Öffne die Notiz erneut und vergleiche die Positionen im Editor, im Lesemodus und in der exportierten PDF.
 
 Öffne das ⋯-Menü der Notiz und wähle **Disable Ink Pages for this note**. Tippe in die Notiz und bearbeite sie im Obsidian-Editor. Öffne eine andere Notiz und prüfe, ob Ink Pages dort weiter aktiv ist. Kehre zur Testnotiz zurück und wähle **Enable Ink Pages for this note**. Zeichnungen und Textfelder sollen wieder erscheinen.
 

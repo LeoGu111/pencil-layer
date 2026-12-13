@@ -11,7 +11,7 @@ import type { Point, Stroke } from "./model";
 export type XY = [number, number];
 
 /** A stroke without identity or anchor: what is kept on the clipboard. */
-export type ClipStroke = Pick<Stroke, "tool" | "color" | "size" | "style" | "shape"> & { points: Point[] };
+export type ClipStroke = Pick<Stroke, "tool" | "color" | "size" | "style" | "shape" | "fill"> & { points: Point[] };
 
 export interface InkClip {
 	/** In z-order (first = bottom-most). */
@@ -25,7 +25,7 @@ export interface InkClip {
  * Build a clip from strokes with their anchor line tops (overlay y of each stroke's line).
  * Returns null for an empty selection. Strokes keep their order; ids/anchors are dropped.
  */
-export function makeClip(items: readonly { stroke: Pick<Stroke, "tool" | "color" | "size" | "style" | "shape" | "points">; top: number }[]): InkClip | null {
+export function makeClip(items: readonly { stroke: Pick<Stroke, "tool" | "color" | "size" | "style" | "shape" | "fill" | "points">; top: number }[]): InkClip | null {
 	let minX = Infinity;
 	let minY = Infinity;
 	let maxX = -Infinity;
@@ -47,6 +47,7 @@ export function makeClip(items: readonly { stroke: Pick<Stroke, "tool" | "color"
 			size: s.size,
 			...(s.style ? { style: s.style } : {}),
 			...(s.shape ? { shape: s.shape } : {}),
+			...(s.fill ? { fill: s.fill } : {}),
 			points: s.points.map((p): Point => [p[0] - minX, p[1] + top - minY, p[2]]),
 		}));
 	return { strokes, width: maxX - minX, height: maxY - minY };

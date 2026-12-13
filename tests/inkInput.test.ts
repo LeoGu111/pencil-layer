@@ -307,6 +307,14 @@ describe("interrupted Pencil contact in the editor", () => {
 });
 
 describe("free drawing without Ink spaces", () => {
+	it.each(["rectangle", "triangle", "circle", "ellipse", "arrow", "line"] as const)("applies fill only to closed shapes (%s)", penShape => {
+		const { pointer, addStroke } = makeEditor({ tool: "pen", penFeel: "notes", penShape, shapeFill: "light" });
+		pointer("pointerdown", 1, 20, 60);
+		pointer("pointermove", 1, 60, 100);
+		pointer("pointerup", 1, 80, 110);
+		expect(addStroke.mock.calls[0][1].fill).toBe(["arrow", "line"].includes(penShape) ? undefined : "light");
+	});
+
 	it("saves a stroke drawn below the note directly as line-anchored ink without creating a space", () => {
 		const { pointer, addStroke } = makeEditor({ tool: "pen", penShape: "rectangle" });
 		pointer("pointerdown", 1, 20, 60);
@@ -1119,6 +1127,43 @@ describe("geometry guide transient drag and reset", () => {
 });
 
 describe("iPad touch and Pencil event sequences", () => {
+	it("routes single taps to selection in ink mode and creates boxes only with Text", () => {
+		const settings: Partial<PencilSettings> = { tool: "pen", paperInput: "ink" };
+		const { pointer, ink } = makeEditor(settings);
+		const select = vi.spyOn(ink["boxLayer"], "selectAt");
+		const open = vi.spyOn(ink["boxLayer"], "openAt").mockImplementation(() => {});
+		const tap = () => {
+			const finger = { pointerType: "touch", isPrimary: true };
+			pointer("pointerdown", 1, 25, 30, finger);
+			pointer("pointerup", 1, 25, 30, finger);
+			// Node's EventTarget runs listeners in registration order, without a DOM capture phase.
+			ink["onCompatMouse"](Object.assign(new Event("click", { cancelable: true }), { button: 0, clientX: 25, clientY: 30 }));
+		};
+		tap();
+		expect(select).toHaveBeenCalledOnce();
+		expect(open).not.toHaveBeenCalled();
+		settings.paperInput = "text";
+		ink.refresh();
+		tap();
+		expect(open).toHaveBeenCalledOnce();
+	});
+
+	it("ignores drags, cancelled taps and second fingers during selection", () => {
+		const { pointer, ink } = makeEditor({ tool: "pen" });
+		const select = vi.spyOn(ink["boxLayer"], "selectAt");
+		const finger = { pointerType: "touch", isPrimary: true };
+		pointer("pointerdown", 1, 25, 30, finger);
+		pointer("pointermove", 1, 25, 68, finger);
+		pointer("pointerup", 1, 25, 30, finger);
+		pointer("pointerdown", 2, 25, 30, finger);
+		pointer("pointercancel", 2, 25, 30, finger);
+		pointer("pointerdown", 3, 25, 30, finger);
+		pointer("pointerdown", 4, 55, 30, { ...finger, isPrimary: false });
+		pointer("pointerup", 4, 55, 30, { ...finger, isPrimary: false });
+		pointer("pointerup", 3, 25, 30, finger);
+		expect(select).not.toHaveBeenCalled();
+	});
+
 	it("allows one-finger scrolling immediately between two Pencil strokes while zoomed", () => {
 		const { pointer, touch, ink, addStroke } = makeEditor({ tool: "pen", doubleTapEraser: false });
 		ink.setZoom(1.5);

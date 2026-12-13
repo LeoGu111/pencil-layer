@@ -25,7 +25,7 @@ export interface PathOptions {
 	simulatePressure?: boolean;
 }
 
-type StrokeShape = Pick<Stroke, "tool" | "size" | "points" | "style"> & { shape?: Stroke["shape"]; tilts?: Stroke["tilts"] };
+type StrokeShape = Pick<Stroke, "tool" | "size" | "points" | "style" | "fill"> & { shape?: Stroke["shape"]; tilts?: Stroke["tilts"] };
 
 /** Turn a perfect-freehand outline polygon into a smooth closed SVG path (quadratic midpoints). */
 export function outlineToPath(outline: number[][]): string {
@@ -47,7 +47,9 @@ export function outlineToPath(outline: number[][]): string {
  * Is this stroke drawn as a stroked centerline (ballpoint / dashed pen) rather than a filled
  * perfect-freehand outline (Notes-style pen, highlighter)?
  */
-export function isCenterline(stroke: Pick<Stroke, "tool" | "style" | "tilts">): boolean {
+export function isCenterline(stroke: Pick<Stroke, "tool" | "style" | "tilts" | "fill">): boolean {
+	// A closed centerline lets SVG and Canvas fill the interior separately from the border.
+	if (stroke.fill) return true;
 	const style = penStyleOf(stroke);
 	if (style === "dashed" || style === "dotted") return true;
 	if (style !== "ball") return false;

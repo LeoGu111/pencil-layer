@@ -33,6 +33,13 @@ function line(a: [number, number], b: [number, number], step = 2): [number, numb
 	return out;
 }
 
+it("selects inside filled ink using the anchor offset", () => {
+	const box = stroke("box", [[0, 0], [60, 0], [60, 50], [0, 50], [0, 0]]);
+	expect(strokeNear(box, 80, 30, 105)).toBe(false);
+	expect(strokeNear({ ...box, fill: "light" }, 80, 30, 105)).toBe(true);
+	expect(strokeNear({ ...box, fill: "solid" }, 80, 30, 25)).toBe(false);
+});
+
 describe("rectPolygon", () => {
 	it("normalizes any drag direction to a clockwise rectangle", () => {
 		const exp = [

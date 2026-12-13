@@ -2,8 +2,12 @@
  * Pure stroke paint metadata (opacity, blend mode, SVG filter) shared by DOM and canvas renderers.
  * No DOM / Obsidian imports.
  */
-import type { PenStyle, Point, Tool } from "./model";
+import type { PenStyle, Point, ShapeFill, Tool } from "./model";
 import { shapePressure } from "./penInput";
+
+export function fillOpacity(fill: ShapeFill): number {
+	return fill === "light" ? 0.25 : 1;
+}
 
 /** SVG filter id for subtle graphite paper grain on pencil strokes. */
 export const GRAPHITE_FILTER_ID = "pl-graphite-grain";

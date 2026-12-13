@@ -276,7 +276,7 @@ export class InkToolbar {
 			const s = this.host.getSettings();
 			this.host.updateSettings(
 				s.paperInput === "text"
-					? { paperInput: "off", verticalSpace: false }
+					? { paperInput: "ink", verticalSpace: false }
 					: { paperInput: "text", inkVisible: true, verticalSpace: false },
 			);
 		});
@@ -375,7 +375,7 @@ export class InkToolbar {
 		const s = this.host.getSettings();
 		this.textBtn.toggleClass("is-active", s.paperInput === "text");
 		this.textBtn.setAttribute("aria-pressed", String(s.paperInput === "text"));
-		this.el.toggleClass("is-paused", s.paperInput !== "ink");
+		this.el.toggleClass("is-paused", s.paperInput === "off");
 		this.moreBtn.toggleClass("is-active", s.paperInput === "off" || s.verticalSpace);
 		this.el.toggleClass("is-hidden", !s.toolbarVisible);
 		if (!s.toolbarVisible) this.closePopover();
@@ -1163,6 +1163,7 @@ export class InkToolbar {
 		const kind = this.popoverKind;
 		this.closePopover();
 		if (e.pointerType === "pen" && kind && TOOL_POPOVERS.has(kind)) return;
+		if (kind === "geometry" && e.pointerType === "mouse" && this.host.getSettings().mouseDraws) return;
 		this.outsideGuard.consume(e);
 	};
 
@@ -1387,18 +1388,19 @@ export class InkToolbar {
 				}
 				this.toggle(el, "Scribble to erase", s.scribbleErase, () => set({ scribbleErase: !s.scribbleErase }));
 				break;
-			case "geometry":
+			case "geometry": {
 				this.title(el, "Shapes");
 				for (const row of SHAPE_ROWS) {
 					this.segmented(
 						el,
 						row.map(([shape, label]) => ({
 							label,
-							active: !s.verticalSpace && s.tool === "pen" && s.penShape === shape,
+							active: s.paperInput === "ink" && !s.verticalSpace && s.tool === "pen" && s.penShape === shape,
 							run: () => {
-								this.closePopover();
+								if (shape === "freehand" || shape === "line" || shape === "arrow") this.closePopover();
 								set({
 									tool: "pen",
+									inkVisible: true,
 									penShape: shape,
 									mathMode: false,
 									verticalSpace: false,
@@ -1410,7 +1412,16 @@ export class InkToolbar {
 						row.length === 4,
 					);
 				}
+				const fill = el.createDiv({ cls: "pl-shape-fill" });
+				fill.style.setProperty("--pl-fill-color", cssColor(s.penColor, "pen"));
+				this.segmented(fill, (["none", "light", "solid"] as const).map(value => ({
+					label: { none: "None", light: "Light", solid: "Solid" }[value],
+					active: s.shapeFill === value,
+					run: () => set({ shapeFill: value }),
+				})), "Fill · pen color");
+				el.createDiv({ cls: "pl-pop-hint", text: "Choose a closed shape and drag on the page. Lines and arrows stay unfilled." });
 				break;
+			}
 			case "pen":
 				this.title(el, "Pen");
 				this.renderVariants(el, "pen");
@@ -1814,6 +1825,7 @@ export class InkToolbar {
 		const row = parent.createDiv({ cls: "pl-pop-row" });
 		if (label) row.createDiv({ cls: "pl-pop-label", text: label });
 		const seg = row.createDiv({ cls: grid ? "pl-seg pl-seg-grid" : "pl-seg", attr: { role: "radiogroup" } });
+		if (label) seg.setAttribute("aria-label", label);
 		for (const it of items) {
 			const b = seg.createDiv({
 				cls: "pl-seg-item",

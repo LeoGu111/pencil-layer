@@ -3,7 +3,7 @@
  * (`strokeToPath`, `dashArray`) via Path2D, so it never taints the canvas (no SVG images involved).
  */
 import { dashArray, isCenterline, strokeToPath } from "./geometry";
-import { meanPressure, strokePaintSpec } from "./inkStyle";
+import { fillOpacity, meanPressure, strokePaintSpec } from "./inkStyle";
 import { penStyleOf, type Stroke } from "./model";
 import type { Rect } from "./crop";
 import { resolvedInkColor } from "./inkColor"; // [Stage L]
@@ -54,6 +54,13 @@ export function drawInk(ctx: CanvasRenderingContext2D, items: readonly RenderStr
 			if (spec.opacity < 1) ctx.globalAlpha = spec.opacity;
 			if (!paint.dark && spec.multiplyLight) ctx.globalCompositeOperation = "multiply";
 			if (isCenterline(s)) {
+				if (s.fill) {
+					ctx.save();
+					ctx.fillStyle = color;
+					ctx.globalAlpha *= fillOpacity(s.fill);
+					ctx.fill(path);
+					ctx.restore();
+				}
 				ctx.strokeStyle = color;
 				ctx.lineWidth = s.size;
 				ctx.lineCap = "round";

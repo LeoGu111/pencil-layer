@@ -33,7 +33,7 @@ class MockEl extends MockNode {
 	readonly attrs = new Map<string, string>();
 	readonly classes = new Set<string>();
 	readonly dataset: Record<string, string> = {};
-	readonly style: Record<string, string> = {};
+	readonly style = { setProperty: vi.fn() } as unknown as CSSStyleDeclaration;
 	private readonly listeners = new Map<string, Set<(e: unknown) => void>>();
 	private text = "";
 	ownerDocument: MockDoc;
@@ -530,6 +530,31 @@ describe("InkToolbar UX (issue #13)", () => {
 		clickEl(eraserBtn);
 		expect(h.getSettings().tool).toBe("eraser");
 		expect(h.getSettings().mathMode).toBe(false);
+	});
+
+	it("keeps the palette in place when toggling text boxes and returns to ink", () => {
+		const h = createHarness({ isMobile: true });
+		const text = h.visibleButtons().find(b => b.dataset.tool === "text")!;
+		const strip = h.el.querySelector(".pl-strip");
+		clickEl(text);
+		expect(h.getSettings().paperInput).toBe("text");
+		expect(h.el.hasClass("is-paused")).toBe(false);
+		expect(h.el.querySelector(".pl-strip")).toBe(strip);
+		clickEl(text);
+		expect(h.getSettings().paperInput).toBe("ink");
+	});
+
+	it("keeps fill choices accessible after picking a closed shape", () => {
+		const h = createHarness({ isMobile: true });
+		clickEl(h.visibleButtons().find(b => b.dataset.icon === "shapes")!);
+		const option = (name: string) => h.popover()!.findAll(b => b.hasClass("pl-seg-item") && b.textContent === name)[0];
+		expect(option("None").getAttribute("aria-checked")).toBe("true");
+		clickEl(option("Rectangle"));
+		clickEl(option("Light"));
+		expect(h.getSettings()).toMatchObject({ penShape: "rectangle", shapeFill: "light" });
+		expect(option("Light").getAttribute("aria-checked")).toBe("true");
+		clickEl(option("Solid"));
+		expect(h.getSettings().shapeFill).toBe("solid");
 	});
 
 	it("moves the same palette and secondary controls into menus in narrow leaves", () => {

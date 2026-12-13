@@ -27,6 +27,12 @@ describe("makeClip", () => {
 		expect("anchor" in clip.strokes[0]).toBe(false);
 	});
 
+	it("preserves fill when pasting a shape", () => {
+		const triangle = s([[0, 0, 0.5], [10, 0, 0.5], [5, 10, 0.5], [0, 0, 0.5]], { shape: "triangle", fill: "light" });
+		const clip = makeClip([{ stroke: triangle, top: 20 }])!;
+		expect(placeClip(clip, [40, 60])[0].stroke).toMatchObject({ shape: "triangle", fill: "light" });
+	});
+
 	it("does not alias the source points", () => {
 		const a = s([[1, 1, 0.5]]);
 		const clip = makeClip([{ stroke: a, top: 0 }])!;

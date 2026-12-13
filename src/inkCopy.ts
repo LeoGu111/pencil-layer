@@ -194,6 +194,7 @@ export function copyInkData(
 			anchor: { line: 0, hash: "" },
 			points: s.points.map((p): Point => [p[0], p[1], p[2]]),
 			...(s.shape !== undefined ? { shape: s.shape } : {}),
+			...(s.fill ? { fill: s.fill } : {}),
 		};
 		const sp = s.space !== undefined ? spaceMap.get(s.space) : undefined;
 		if (sp) {
