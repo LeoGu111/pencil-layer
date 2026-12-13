@@ -2329,7 +2329,7 @@ export class InkView implements PluginValue {
 			// Might be the first tap of a double tap: keep it on screen, commit it only if no second tap follows.
 			if (a.kind === "draw") {
 				this.finalizePoints(a);
-				a.el.setAttribute("d", strokeToPath(this.drawShape(a)));
+				this.paintFinalStroke(a, settings);
 			}
 			this.pendingTap = {
 				tap,
@@ -2508,6 +2508,15 @@ export class InkView implements PluginValue {
 	// Finishing strokes, scribble erase
 	// -------------------------------------------------------------------------------------------
 
+	/** Use the same nib and paint during the double-tap delay and after commit. */
+	private paintFinalStroke(a: DrawInput, settings: PencilSettings): number[] | undefined {
+		const tilts = settings.tiltShading && !a.snap ? resampleTilts(a.tiltSamples, a.points, a.style, a.tool) : undefined;
+		const shape = this.drawShape(a, tilts);
+		paint(a.el, { ...shape, color: a.color });
+		a.el.setAttribute("d", strokeToPath(shape));
+		return tilts;
+	}
+
 	private finishStroke(a: DrawInput): void {
 		const path = this.path;
 		if (a.geometry && !a.snap) {
@@ -2549,11 +2558,9 @@ export class InkView implements PluginValue {
 			this.scheduleRender();
 			return;
 		}
-		const tilts = settings.tiltShading && !a.snap ? resampleTilts(a.tiltSamples, a.points, a.style, a.tool) : undefined;
-		const box = bbox(a.points);
 		// Show the final shape until the next render replaces it with the stored stroke.
-		paint(a.el, { ...this.drawShape(a, tilts), color: a.color });
-		a.el.setAttribute("d", strokeToPath(this.drawShape(a, tilts)));
+		const tilts = this.paintFinalStroke(a, settings);
+		const box = bbox(a.points);
 		this.pendingLive.push(a.el);
 		const { anchor, pos, top } = this.anchorFor(a.points);
 		const stroke: Stroke = {

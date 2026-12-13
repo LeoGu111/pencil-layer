@@ -8,6 +8,10 @@ Tippe auf den aktiven Stift. Wähle unter **Saved pens** einen Stift aus und tip
 
 Öffne **⋯** und wechsle zwischen **Page**, **Tools** und **PDF**. Bei wenig Platz findest du Lineal, Formen, Formeln und gegebenenfalls Rückgängig und Wiederholen über den drei Reitern. Schalte unter **Tools** die Handschrift aus und wähle anschließend den Stift. Zeichne einen Strich und scrolle gleich danach mit einem Finger.
 
+## Punkte und kurze Striche
+
+Schreibe mit dem Apple Pencil „i, ü, 3.14“ und ein kurzes Minuszeichen. Probiere **Fountain**, **Pencil** und **Calligraphy** jeweils aufrecht und geneigt. Tippe auch einmal leicht in eine freie Stelle. Der Punkt soll beim Aufsetzen sichtbar sein und beim Abheben an derselben Stelle bleiben. Scrolle sofort mit einem Finger weiter und öffne die Notiz erneut. Prüfe, ob die Punkte und das Minuszeichen erhalten bleiben.
+
 ## A4-Blatt anhängen
 
 Wähle **⋯ → Page → A4** und scrolle mit einem Finger bis zum unteren Rand des letzten Blatts. Hebe den Finger an und wische dort noch einmal nach oben. Unter dem bisherigen Blatt soll genau ein neues A4-Blatt erscheinen. Zeichne auf diesem Blatt mit dem Pencil, scrolle sofort mit einem Finger weiter und öffne die Notiz erneut. Prüfe Seitenzahl und Position der Zeichnung.

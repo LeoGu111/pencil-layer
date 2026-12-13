@@ -342,6 +342,26 @@ describe("free drawing without Ink spaces", () => {
 		expect(tilted.points[tilted.points.length - 1][2]).toBeCloseTo(0.735, 3);
 	});
 
+	it("keeps a tilted tap visible while waiting for a double tap and allows immediate finger scrolling", () => {
+		const { pointer, touch, elements, addStroke } = makeEditor({ tool: "pen", penFeel: "notes", tiltShading: true });
+		let frame: FrameRequestCallback | undefined;
+		window.requestAnimationFrame = (cb) => { frame = cb; return 1; };
+		pointer("pointerdown", 1, 20, 40, { tiltX: 65, pressure: 0.1 });
+		frame!(16);
+		const path = elements[elements.length - 1];
+		const live = path.attrs.d;
+		expect(live).toMatch(/^M.*Z$/);
+		pointer("pointerup", 1, 20, 40, { pressure: 0 });
+		expect(path.attrs.d).toBe(live);
+		expect(addStroke).not.toHaveBeenCalled();
+		expect(touch("touchstart", [1], [1])).toBe(true);
+		expect(touch("touchmove", [1], [1], 40)).toBe(true);
+		touch("touchend", [], [1], 40);
+		vi.advanceTimersByTime(500);
+		expect(addStroke).toHaveBeenCalledOnce();
+		expect(path.attrs.d).toBe(live);
+	});
+
 	it("routes double-tap to custom doubleTapAction when configured", () => {
 		const { pointer, runPencilGestureAction, toggleEraser } = makeEditor({ tool: "pen", doubleTapAction: "palette" });
 		pointer("pointerdown");

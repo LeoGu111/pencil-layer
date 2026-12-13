@@ -5,7 +5,7 @@
  * y relative to the anchor line top). Callers that work in overlay space pass the anchor
  * line's offset (`offsetX`, `offsetY`), which is simply added to every point.
  */
-import { getStroke } from "perfect-freehand";
+import { getStroke, getStrokeOutlinePoints, getStrokePoints } from "perfect-freehand";
 import { penStyleOf } from "./model";
 import type { Point, Stroke } from "./model";
 import { shapePressure, tiltWidthMultiplier } from "./penInput";
@@ -241,18 +241,15 @@ export function variableRibbonPath(
 		}
 		const cx = points[0][0] + offsetX;
 		const cy = points[0][1] + offsetY;
-		const dot: number[][] = [];
-		const steps = 8;
-		const minor = nibAngleRad !== undefined ? 0.35 : 1;
-		const cosA = nibAngleRad !== undefined ? Math.cos(nibAngleRad) : 1;
-		const sinA = nibAngleRad !== undefined ? Math.sin(nibAngleRad) : 0;
-		for (let k = 0; k < steps; k++) {
-			const a = (k / steps) * Math.PI * 2;
-			const lx = Math.cos(a) * maxHw;
-			const ly = Math.sin(a) * maxHw * minor;
-			dot.push([cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA]);
-		}
-		return outlineToPath(dot);
+		// Two half arcs keep the footprint centered and at the full nib width.
+		const angle = nibAngleRad ?? 0;
+		const minor = nibAngleRad === undefined ? maxHw : maxHw * 0.35;
+		const dx = maxHw * Math.cos(angle);
+		const dy = maxHw * Math.sin(angle);
+		const start = `${fmt(cx - dx)} ${fmt(cy - dy)}`;
+		const end = `${fmt(cx + dx)} ${fmt(cy + dy)}`;
+		const arc = `A${fmt(maxHw)} ${fmt(minor)} ${fmt(angle * 180 / Math.PI)} 0 1`;
+		return `M${start} ${arc} ${end} ${arc} ${start} Z`;
 	}
 
 	const left: number[][] = [];
@@ -351,6 +348,19 @@ export function strokeToPath(stroke: StrokeShape, opts: PathOptions = {}): strin
 		rawTilts.length > 0 &&
 		rawTilts.some((t) => tiltWidthMultiplier(t, style, stroke.tool) > 1.01);
 
+	const width = stroke.size * (style === "marker" ? 1.9 : style === "calligraphy" ? 1.45 : 1);
+	// A tap has no direction or speed. Keep the nib at first contact instead of letting
+	// perfect-freehand invent a diagonal segment or lift jitter rotate a chisel nib.
+	const first = stroke.points[0];
+	const jitter = Math.min(1, width / 2);
+	if (!stroke.shape && stroke.points.every(([x, y]) => Math.hypot(x - first[0], y - first[1]) <= jitter)) {
+		const tilt = hasTilt ? tiltWidthMultiplier(rawTilts[0], style, stroke.tool) : 1;
+		return variableRibbonPath(
+			[first], [width * tilt / 2], offsetX, offsetY,
+			style === "calligraphy" ? CALLIGRAPHY_NIB_ANGLE : undefined,
+		);
+	}
+
 	const dense = stroke.shape
 		? { points: stroke.points, tilts: rawTilts }
 		: densifyPoints(stroke.points, Math.max(4, Math.min(8, stroke.size * 2.5)), hasTilt ? rawTilts : undefined);
@@ -360,8 +370,7 @@ export function strokeToPath(stroke: StrokeShape, opts: PathOptions = {}): strin
 
 	if ((hasTilt && tilts) || style === "calligraphy") {
 		const usePressure = stroke.tool === "pen" && (style === "notes" || style === "pencil" || style === "calligraphy");
-		const baseMul = style === "marker" ? 1.9 : style === "calligraphy" ? 1.45 : 1;
-		const baseHalfWidth = (stroke.size * baseMul) / 2;
+		const baseHalfWidth = width / 2;
 		const halfWidths = dPts.map((p, i) => {
 			const pFactor =
 				usePressure && !simPressure
@@ -400,47 +409,24 @@ export function strokeToPath(stroke: StrokeShape, opts: PathOptions = {}): strin
 			}),
 		);
 	}
-	if (style === "marker") {
-		return outlineToPath(
-			getStroke(pts, {
-				size: stroke.size * 1.9,
-				thinning: 0.14,
-				smoothing: 0.6,
-				streamline: 0.12,
-				simulatePressure: false,
-				last,
-				start: { cap: true, taper: stroke.size * 1.2 },
-				end: { cap: true, taper: stroke.size * 1.2 },
-			}),
-		);
+	const taper = stroke.size * (style === "marker" ? 1.2 : style === "pencil" ? 1.8 : 3);
+	const options = {
+		size: width,
+		thinning: style === "marker" ? 0.14 : style === "pencil" ? 0.5 : 0.55,
+		smoothing: style === "marker" ? 0.6 : 0.5,
+		streamline: 0.12,
+		simulatePressure: style === "marker" ? false : simPressure,
+		last,
+		start: { cap: true, taper },
+		end: { cap: true, taper },
+	};
+	const samples = getStrokePoints(pts, options);
+	// perfect-freehand skips interior samples within 3 px of the end. If none
+	// survive, both remaining endpoints taper to zero. Retain the short mark's path.
+	if (samples.length < 3 || samples[samples.length - 1].runningLength - samples[1].runningLength < 3) {
+		return variableRibbonPath(dPts, [width / 2], offsetX, offsetY);
 	}
-	if (style === "pencil") {
-		return outlineToPath(
-			getStroke(pts, {
-				size: stroke.size,
-				thinning: 0.5,
-				smoothing: 0.5,
-				streamline: 0.12,
-				simulatePressure: simPressure,
-				last,
-				start: { cap: true, taper: stroke.size * 1.8 },
-				end: { cap: true, taper: stroke.size * 1.8 },
-			}),
-		);
-	}
-	// Notes-style pen.
-	return outlineToPath(
-		getStroke(pts, {
-			size: stroke.size,
-			thinning: 0.55,
-			smoothing: 0.5,
-			streamline: 0.12,
-			simulatePressure: simPressure,
-			last,
-			start: { cap: true, taper: stroke.size * 3 },
-			end: { cap: true, taper: stroke.size * 3 },
-		}),
-	);
+	return outlineToPath(getStrokeOutlinePoints(samples, options));
 }
 
 export interface BBox {

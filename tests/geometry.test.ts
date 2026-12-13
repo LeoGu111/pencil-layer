@@ -35,8 +35,35 @@ describe("strokeToPath", () => {
 		expect(strokeToPath({ ...pen, points: [] })).toBe("");
 	});
 
-	it("renders a single dot", () => {
-		expect(strokeToPath({ ...pen, points: [[5, 5, 0.5]] }).length).toBeGreaterThan(0);
+	it.each(["notes", "pencil", "marker"] as const)("keeps %s taps centered and visible from contact to lift", (style) => {
+		const tap = { ...pen, style, size: 2, points: [[5, 6, 0.08]] as Point[] };
+		const offset = { offsetX: 10, offsetY: -10 };
+		const d = strokeToPath(tap, offset);
+		const r = style === "marker" ? 1.9 : 1;
+		const arc = `A${r} ${r} 0 0 1`;
+		expect(d).toBe(`M${15 - r} -4 ${arc} ${15 + r} -4 ${arc} ${15 - r} -4 Z`);
+		expect(strokeToPath(tap, { ...offset, last: false, simulatePressure: false })).toBe(d);
+		expect(strokeToPath({ ...tap, points: [...tap.points, [5, 6, 0.3], [5.6, 6.3, 0.1]] }, offset)).toBe(d);
+	});
+
+	it("keeps the calligraphy nib angle even when the pen jitters", () => {
+		const s = { ...pen, style: "calligraphy" as const, points: [[5, 6, 0.1]] as Point[] };
+		const d = strokeToPath(s);
+		expect(d).toContain(" 38 0 1 ");
+		expect(strokeToPath({ ...s, points: [...s.points, [5, 6.7, 0.4]] })).toBe(d);
+	});
+
+	it.each(["notes", "pencil", "marker"] as const)("preserves short %s marks and small loops", (style) => {
+		for (const dx of [2, 4]) {
+			const d = strokeToPath({ ...pen, style, size: 2, points: [[0, 0, 0.3], [dx, 0, 0.5]] });
+			const nums = pathNumbers(d);
+			const box = bbox(nums.flatMap((x, i) => i % 2 ? [] : [[x, nums[i + 1]]]))!;
+			expect(box.maxY - box.minY).toBeGreaterThan(1);
+			expect(box.minX).toBeLessThanOrEqual(0);
+			expect(box.maxX).toBeGreaterThanOrEqual(dx);
+		}
+		const loop: Point[] = [[0, 0, 0.5], [4, 0, 0.5], [2, 3, 0.5], [0, 0, 0.5]];
+		expect(strokeToPath({ ...pen, style, points: loop })).not.toBe(strokeToPath({ ...pen, style, points: [loop[0]] }));
 	});
 
 	it("applies the offset", () => {
