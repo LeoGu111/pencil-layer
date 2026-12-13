@@ -521,8 +521,17 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		return md ? this.inkViewOf(md) : null;
 	}
 
-	printLineTops(path: string, lines: readonly string[]): ((line: number) => number) | undefined {
-		return this.activeInkView()?.printLineTops(path, lines);
+	printSheets(path: string, lines: readonly string[]) {
+		// During export the active leaf may be the print window or a reading pane.
+		const active = this.activeInkView();
+		const current = active?.printSheets(path, lines);
+		if (current) return current;
+		for (const view of this.inkViews) {
+			if (view === active) continue;
+			const sheets = view.printSheets(path, lines);
+			if (sheets) return sheets;
+		}
+		return undefined;
 	}
 
 	// -------------------------------------------------------------------------------------------

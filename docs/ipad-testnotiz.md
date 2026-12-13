@@ -40,9 +40,15 @@ Halte beim Test Obsidian- und iPadOS-Version, Seiteneinstellungen und die betrof
 
 ## A4 mit und ohne Dateinamen
 
+Starte mit einer leeren Notiz ohne Markdown-Text und wähle A4 mit Punktraster. Hänge ein Blatt an. Zeichne einen senkrechten Strich über die Seitengrenze und einen kurzen Strich oben auf Blatt zwei. Vergleiche Editor, Lesemodus und PDF. Exportiere mit Papiermuster, Standardrändern und 100 % ohne Dateinamen. Es sollen genau zwei Seiten entstehen. Der senkrechte Strich und das Raster müssen auf beiden Seiten denselben Abstand zum linken Rand haben. Wiederhole den Export aus dem Lesemodus.
+
 Öffne eine kurze Notiz mit dem Wort „Rechnung“ und sichtbarem Inline-Titel. Wähle A4 im Hochformat und füge ein zweites Blatt hinzu. Zeichne einen Strich über die gestrichelte Linie und einen kurzen grünen Strich knapp darunter. Setze „Seite 2“ als Textfeld daneben. Vergleiche die Positionen im Editor und im Lesemodus.
 
 Exportiere aus dem Editor mit **Include ink**, A4, Standardrändern und 100 % Skalierung. Teste **Themed** und **Document** jeweils mit und ohne Dateinamen. In allen vier PDFs sollen genau zwei Blätter erscheinen. Der lange Strich soll sich auf dem zweiten Blatt fortsetzen. Der grüne Strich und das Textfeld sollen dort denselben Abstand zur oberen Druckkante haben wie zur gestrichelten Linie im Editor.
+
+Hänge ein drittes Blatt an und lass es leer. Die PDF soll jetzt genau drei Seiten haben. Prüfe danach in einer neuen einseitigen Notiz, ob ein Textfeld knapp über dem unteren Rand auf Blatt eins bleibt. Wiederhole die Probe mit A4 im Querformat. Stelle dafür auch im Exportdialog Querformat ein.
+
+Für den automatisierten Vergleich am Rechner brauchst du Chrome, Poppler (`pdfinfo` und `pdftoppm`) und `playwright-core` (`npm install --no-save playwright-core`). Starte im Projektordner `node scripts/zoom-check/check-pdf.cjs`. Der Test vergleicht Editor, Lesemodus und Druckansicht, zählt die Seiten der PDFs in `dist/pdf-check` und misst die Position des grünen Strichs. Der Test auf dem iPad bleibt erforderlich.
 
 ## Textfelder auf Paper
 

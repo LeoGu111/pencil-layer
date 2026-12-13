@@ -2016,6 +2016,52 @@ body.theme-dark {
 	display: flow-root;
 }
 
+/* The print dialog already accounts for the paper margins. Keep preview
+   padding, minimum viewport heights and collapsed margins out of the stack. */
+@media print {
+	body:has(> .print.pl-print-guided) {
+		margin: 0 !important;
+		padding: 0 !important;
+	}
+}
+/* Match the specificity used by Document style below. Mobile preview rules
+   can add padding back at print time. A 32px inset moves the in-flow
+   continuation relative to the absolute first SVG and adds blank pages. */
+.print:is(#pl-print-guided, .pl-print-guided),
+.print:is(#pl-print-guided, .pl-print-guided) > .pl-print-stack {
+	display: flow-root !important;
+	margin: 0 !important;
+	padding: 0 !important;
+	border: 0 !important;
+	min-height: 0 !important;
+	height: auto !important;
+	max-width: none !important;
+}
+.print.pl-print-guided > .pl-print-stack {
+	width: 100% !important;
+}
+.pl-print-stack > .pl-print-sheet {
+	position: relative;
+	margin: 0 !important;
+	padding: 0 !important;
+	overflow: hidden;
+	page-break-inside: avoid;
+	break-inside: avoid;
+}
+.pl-print-sheet + .pl-print-sheet {
+	page-break-before: always;
+	break-before: page;
+}
+.pl-print-sheet > .pl-print-block {
+	position: absolute !important;
+	left: 0;
+	right: 0;
+}
+:is(#pl-doc-style, .print.pl-print-guided) .pl-print-sheet > .pl-print-block,
+:is(#pl-doc-style, .print.pl-print-guided) .pl-print-sheet > .pl-print-block > :first-child {
+	margin-top: 0 !important;
+}
+
 .pl-reading-ink {
 	position: absolute;
 	left: 0;

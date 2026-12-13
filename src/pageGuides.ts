@@ -6,6 +6,12 @@ import { PRINT_PAGE_CLEARANCE, pageSpec, printAreaHeight, printAreaWidth } from 
 
 export type PageGuideFormat = "off" | "A4" | "A4-landscape" | "A3" | "A3-landscape" | "Letter";
 
+/** Snapshot of the visible editor for a matching Markdown revision. */
+export interface EditorSheets {
+	pageCount: number;
+	lineTop: (line: number) => number;
+}
+
 export const PAGE_GUIDE_FORMATS: readonly PageGuideFormat[] = [
 	"off",
 	"A4",

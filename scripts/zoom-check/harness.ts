@@ -6,7 +6,8 @@
  *   npx esbuild scripts/zoom-check/harness.ts --bundle --outfile=scripts/zoom-check/harness.js \
  *     --alias:obsidian=./scripts/zoom-check/obsidian-shim.ts --servedir=.
  *   Open /scripts/zoom-check/index.html?pages and ?pages&style=document for the two-page print test.
- *   Append &name to include the filename. Print each variant to A4 and check for exactly two sheets.
+ *   Append &name to include the filename, &landscape for A4 landscape or &blank for a third sheet.
+ *   Run node scripts/zoom-check/check-pdf.cjs to verify the resulting PDF files.
  */
 import { EditorState, StateEffect } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
@@ -73,8 +74,13 @@ for (let i = 0; i < 260; i++) {
 		lines.push(Array.from({ length: n }, (_, k) => words[(i + k) % words.length]).join(" ") + ` (${i})`);
 	}
 }
-const checkPages = new URLSearchParams(location.search).has("pages");
-const docText = checkPages ? "Rechnung" + "\n".repeat(54) + "Ergebnis: 12,5 mA" : lines.join("\n");
+const params = new URLSearchParams(location.search);
+const checkPages = params.has("pages");
+const landscape = params.has("landscape");
+const single = params.has("single");
+const inkOnly = params.has("inkonly");
+const lastLine = single || inkOnly || params.has("short") ? 0 : landscape ? 38 : 54;
+const docText = inkOnly ? "" : checkPages ? "Rechnung" + (lastLine ? "\n".repeat(lastLine) + "Ergebnis: 12,5 mA" : "") : lines.join("\n");
 
 class MemAdapter implements InkAdapter {
 	files = new Map<string, string>();
@@ -124,7 +130,8 @@ const host = {
 	},
 } as unknown as InkHost;
 
-const params = new URLSearchParams(location.search);
+if (checkPages) settings.pageGuide = landscape ? "A4-landscape" : "A4";
+if (inkOnly) settings.paperTemplate = "dots";
 // ?late=1: Obsidian builds `.cm-sizer` after the editor (and its view plugins) exist.
 const lateSizer = params.get("late") === "1";
 const headingDeco = EditorView.decorations.compute(["doc"], (state) => {
@@ -145,6 +152,7 @@ const sizer = document.createElement("div");
 sizer.className = "cm-sizer";
 const title = sizer.appendChild(document.createElement("div"));
 title.className = "inline-title";
+if (inkOnly) title.hidden = true;
 title.textContent = "Zoom-Test";
 const container = sizer.appendChild(document.createElement("div"));
 container.className = "cm-contentContainer";
@@ -461,13 +469,17 @@ async function runPages(): Promise<void> {
 	await sleep(300);
 	const path = "Test.md";
 	await store.load(path);
-	const anchor = { line: 0, hash: hashLine("Rechnung") };
+	const metrics = pageGuideMetrics(settings.pageGuide)!;
+	const sheets = single ? 1 : params.has("blank") ? 3 : 2;
+	if (!params.has("auto") && !single) store.setPageCount(path, sheets);
+	const anchor = { line: 0, hash: hashLine(inkOnly ? "" : "Rechnung") };
 	const add = (stroke: Stroke) => store.addStroke(path, stroke);
-	store.setTextBox(path, { id: "after-cut", anchor, x: 230, y: 1002, value: "Seite 2" });
-	add({ id: "after", anchor, tool: "pen", size: 5, color: "#008844", points: [[145, 1008, 0.5], [210, 1008, 0.5]] });
-	add({ id: "cross", anchor, tool: "pen", size: 4, color: "#cc0000", points: [[90, 80, 0.5], [90, 1200, 0.5]] });
-	add({ id: "mark", anchor, tool: "highlighter", size: 12, color: "#FFF01F", points: [],
-		text: { ch: 0, endLine: 54, endCh: 8 } });
+	const y = metrics.height + (inkOnly ? 20 : single ? -110 : -42);
+	if (!inkOnly) store.setTextBox(path, { id: "after-cut", anchor, x: 230, y, value: single ? "Seite 1" : "Seite 2" });
+	add({ id: "after", anchor, tool: "pen", size: 5, color: "#008844", points: [[145, y + 6, 0.5], [210, y + 6, 0.5]] });
+	add({ id: "cross", anchor, tool: "pen", size: 4, color: "#cc0000", points: [[90, 80, 0.5], [90, y + (single ? 25 : 150), 0.5]] });
+	if (!inkOnly) add({ id: "mark", anchor, tool: "highlighter", size: 12, color: "#FFF01F", points: [],
+		text: { ch: 0, endLine: lastLine, endCh: 8 } });
 	const r = view.contentDOM.getBoundingClientRect();
 	await pen([[r.left + 120, r.top + 55], [r.left + 140, r.top + 70], [r.left + 180, r.top + 43]]);
 	const finger = new Touch({ identifier: 1, target: view.contentDOM, clientX: 120, clientY: 210 });
@@ -478,28 +490,36 @@ async function runPages(): Promise<void> {
 	view.scrollDOM.scrollTop = 90;
 	await sleep(120);
 	const file = Object.assign(new TFile(), { path, extension: "md" });
-	const sections = [0, 54].map(line => ({ type: "paragraph", position: { start: { line }, end: { line } } }));
+	const sections = (lastLine ? [0, lastLine] : [0]).map(line => ({ type: "paragraph", position: { start: { line }, end: { line } } }));
 	const reading = new ReadingInk({
 		...host,
 		app: {
-			vault: { getAbstractFileByPath: () => file, cachedRead: () => docText, getConfig: () => ({ includeName: params.has("name") }) },
-			metadataCache: { getFileCache: () => ({ sections }) },
+			vault: { getAbstractFileByPath: () => file, cachedRead: () => docText, getConfig: () => ({ includeName: params.has("name"), landscape }) },
+			metadataCache: { getFileCache: () => ({ sections: inkOnly ? [] : sections }) },
 			workspace: { on: () => {}, onLayoutReady: () => {}, getLeavesOfType: () => [] },
 		},
-		printLineTops: () => inkView?.printLineTops(path, docText.split("\n")),
+		printSheets: () => params.has("noeditor") ? undefined : inkView?.printSheets(path, docText.split("\n")),
 		printOptions: () => ({ include: true, style: params.get("style") ?? "themed" }),
 	} as Any);
 	let processSection!: (el: HTMLElement, ctx: Any) => Promise<void> | void;
 	reading.install({ registerMarkdownPostProcessor: (fn: typeof processSection) => { processSection = fn; },
 		register: () => {}, registerEvent: () => {} } as Any);
 	const style = document.head.appendChild(document.createElement("style"));
-	style.textContent = "@page{size:A4;margin:1cm} .markdown-preview-view{width:718px;line-height:24px} p{margin:0} @media print{body > :not(.print){display:none!important} body{print-color-adjust:exact}}";
+	style.textContent = `@page{size:A4 ${landscape ? "landscape" : "portrait"};margin:1cm}
+		.markdown-preview-view{width:${metrics.width}px;line-height:24px} p{margin:0}
+		@media print{body > :not(.print){display:none!important} body{print-color-adjust:exact;margin:8px}
+		.print .markdown-preview-view{padding:16px 0 24px}}`;
+	// Reproduce the extra 32 CSS pixels on each side of the iPad continuation.
+	if (inkOnly) style.textContent += `@media print {
+		body .print > .markdown-preview-view.markdown-rendered {box-sizing:border-box;padding:32px!important}
+	}`;
 	const makePane = (cls: string) => {
 		const root = document.body.appendChild(document.createElement("div"));
 		root.className = cls;
 		if (cls === "print" && params.has("name")) root.appendChild(document.createElement("h1")).textContent = "Test";
 		const pane = root.appendChild(document.createElement("div"));
-		pane.className = "markdown-preview-view";
+		pane.className = "markdown-preview-view markdown-rendered";
+		if (inkOnly && cls === "print") return pane;
 		for (const section of sections) {
 			const block = pane.appendChild(document.createElement("div"));
 			block.appendChild(document.createElement("p")).textContent = view.state.doc.line(section.position.start.line + 1).text;
@@ -517,14 +537,29 @@ async function runPages(): Promise<void> {
 	await sleep(120);
 	const counts = [view.dom, pane, paper].map(el => el.querySelectorAll(".pl-pen path").length);
 	const marks = [pane, paper].map(el => el.querySelectorAll(".pl-hl path").length);
-	const cut = paper.querySelector(".pl-reading-room-slice path")?.getAttribute("transform");
+	if (inkOnly) {
+		const ok = counts.join() === `3,3,${params.has("noeditor") ? 5 : 4}`
+			&& view.dom.querySelectorAll(".pl-guide-label").length === sheets
+			&& paper.querySelectorAll(".pl-reading-slice-svg").length === sheets;
+		say([ok ? "PASS" : "FAIL", "paths", counts, "sheets", paper.children.length].join(" "));
+		return;
+	}
+	const slice = paper.querySelector(single ? ".pl-print-sheet" : ".pl-print-sheet:nth-child(2)");
+	const cut = slice?.querySelector("path")?.getAttribute("transform");
 	const expected = view.dom.querySelector(".pl-paper-text")!.getBoundingClientRect().top
-		- view.dom.querySelector(".pl-guide-break")!.getBoundingClientRect().top;
-	const slice = paper.querySelector(".pl-reading-room-slice");
+		- view.dom.querySelector(single ? ".pl-guide-paper" : ".pl-guide-break")!.getBoundingClientRect().top;
 	const label = slice?.querySelector(".pl-paper-text");
 	const actual = slice && label ? label.getBoundingClientRect().top - slice.getBoundingClientRect().top : NaN;
-	const ok = free && view.scrollDOM.scrollTop > 0 && counts.join() === "3,3,5" && marks.join() === "2,2"
-		&& expected > 0 && Math.abs(actual - expected) < 1 && slice && slice.getBoundingClientRect().height <= pageGuideMetrics("A4")!.height;
+	const layoutOk = params.has("noeditor")
+		? paper.querySelectorAll(".pl-reading-room-slice").length === sheets - 1
+		: paper.querySelectorAll(".pl-print-sheet").length === sheets && expected > 0 && Math.abs(actual - expected) < 1
+			&& slice && slice.getBoundingClientRect().height === metrics.height;
+	// The fallback keeps the complete original SVG clipped on page one.
+	const expectedPaths = single ? 3 : params.has("noeditor") ? 5 : 4;
+	const readingY = pane.querySelector(".pl-paper-text")!.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+	const ok = free && view.scrollDOM.scrollTop > 0 && counts.join() === `3,3,${expectedPaths}`
+		&& Math.abs(readingY - y) < 1 && marks.every(n => n === sections.length)
+		&& view.dom.querySelectorAll(".pl-guide-label").length === sheets && layoutOk;
 	say([ok ? "PASS" : "FAIL", "finger", free, "scroll", view.scrollDOM.scrollTop, "paths", counts, "highlights", marks, "cut", cut].join(" "));
 }
 

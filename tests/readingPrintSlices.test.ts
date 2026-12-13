@@ -116,6 +116,7 @@ class FakeDomNode {
 	}
 
 	appendChild<T extends FakeDomNode>(child: T): T {
+		child.remove();
 		child.parentElement = this;
 		this.children.push(child);
 		return child;
@@ -212,6 +213,9 @@ class FakeDocument {
 	createElementNS(_ns: string, tag: string): FakeDomNode {
 		return new FakeDomNode(tag.toUpperCase(), this, [], { width: 700, height: 0 });
 	}
+	createTreeWalker() {
+		return { nextNode: () => null };
+	}
 }
 
 afterEach(() => {
@@ -228,6 +232,7 @@ async function runPrintExport(opts: {
 	pageSize?: string;
 	exportSettings?: Record<string, unknown>;
 	pageCount?: number;
+	editorPages?: number;
 	guidesOff?: boolean;
 	editorTop?: (line: number) => number;
 }) {
@@ -278,7 +283,7 @@ async function runPrintExport(opts: {
 		getSettings: () => ({ ...DEFAULT_SYNCED, ...defaultLocal(true), pageGuide: opts.guidesOff ? "off" : "A4" }),
 		updateSettings: () => {},
 		printOptions: () => ({ include: true, style: "themed" }),
-		printLineTops: () => opts.editorTop,
+		printSheets: () => opts.editorTop ? { lineTop: opts.editorTop, pageCount: opts.editorPages ?? 1 } : undefined,
 	};
 
 	const plugin = {
@@ -348,6 +353,64 @@ it.each([{}, { includeName: true }, { pageSize: "bogus" }, { pageSize: "construc
 );
 
 describe("PDF end-of-note slicing (Issue #5)", () => {
+	it("keeps both halves of a character-anchored mark at the bottom of a sheet", async () => {
+		const height = pageGuideMetrics("A4")!.height;
+		const { hostDivs } = await runPrintExport({
+			noteText: "Rechnung", editorPages: 2, editorTop: () => height - 24,
+			sections: [{ type: "paragraph", startLine: 0, endLine: 0 }],
+			blocks: [{ tag: "DIV", innerTag: "P", top: 0, height: 24 }],
+			strokes: [{ id: "mark", tool: "pen", color: "ink", size: 2,
+				anchor: { line: 0, hash: hashLine("Rechnung") }, char: { line: 0, ch: 1, dx: 0, dy: 0 },
+				points: [[10, 12, 0.5], [10, 36, 0.5]] }],
+		});
+		expect(hostDivs.map(sheet => sheet.querySelectorAll("PATH").length)).toEqual([1, 1]);
+		expect(hostDivs[1].querySelector("PATH")?.getAttribute("transform")).toBe("translate(0 -24)");
+	});
+
+	it("positions Markdown, a crossing stroke and a box from the same sheet origin despite print margins", async () => {
+		const height = pageGuideMetrics("A4")!.height;
+		const anchor = { line: 0, hash: hashLine("Rechnung") };
+		const { container, hostDivs } = await runPrintExport({
+			noteText: "Rechnung\n\nErgebnis", pageCount: 2, editorPages: 2,
+			editorTop: line => line === 0 ? 75 : height + 80,
+			sections: [0, 2].map(line => ({ type: "paragraph", startLine: line, endLine: line })),
+			blocks: [120, 166].map(top => ({ tag: "DIV", innerTag: "P", top, height: 24 })),
+			strokes: [{ id: "cross", anchor, tool: "pen", color: "ink", size: 2,
+				points: [[10, height - 90, 0.5], [10, height - 50, 0.5]] }],
+			textBoxes: [{ id: "box", anchor, x: 40, y: height - 65, value: "12 mA" }],
+		});
+		expect(hostDivs).toHaveLength(2);
+		expect(hostDivs.map(sheet => sheet.querySelector(".pl-print-block")?.style.top)).toEqual(["75px", "80px"]);
+		expect(hostDivs.map(sheet => sheet.querySelector("PATH")?.getAttribute("transform")))
+			.toEqual(["translate(0 75)", `translate(0 ${75 - height})`]);
+		expect(hostDivs[0].querySelector(".pl-paper-text")).toBeNull();
+		expect(hostDivs[1].querySelector(".pl-paper-text")?.getAttribute("transform")).toBe("translate(40 10)");
+		expect(container.querySelectorAll(".pl-reading-room")).toHaveLength(0);
+	});
+
+	it("keeps a box ending exactly at the guide on one sheet, including a note without Markdown blocks", async () => {
+		const height = pageGuideMetrics("A4")!.height;
+		const { hostDivs } = await runPrintExport({
+			noteText: "", sections: [], blocks: [], editorTop: () => 64, strokes: [],
+			textBoxes: [{ id: "edge", anchor: { line: 0, hash: hashLine("") }, x: 0, y: height - 64 - 30, value: "Ende" }],
+		});
+		expect(hostDivs).toHaveLength(1);
+		expect(hostDivs[0].querySelector(".pl-paper-text")).not.toBeNull();
+	});
+
+	it("leaves a block spanning several sheets in normal print flow", async () => {
+		const height = pageGuideMetrics("A4")!.height;
+		const { container, hostDivs } = await runPrintExport({
+			noteText: "Rechnung", sections: [{ type: "paragraph", startLine: 0, endLine: 0 }],
+			blocks: [{ tag: "DIV", innerTag: "P", top: 0, height: height + 20 }],
+			editorTop: () => 0, editorPages: 2, strokes: [],
+			textBoxes: [{ id: "box", anchor: { line: 0, hash: hashLine("Rechnung") }, x: 10, y: 30, value: "12 mA" }],
+		});
+		expect(container.querySelector(".pl-print-sheet")).toBeNull();
+		expect(hostDivs[0].querySelector("P")).not.toBeNull();
+		expect(hostDivs[0].querySelector(".pl-paper-text")).not.toBeNull();
+	});
+
 	it("keeps a box and free ink on the third A4 sheet at their editor offsets", async () => {
 		const height = pageGuideMetrics("A4")!.height;
 		const anchor = { line: 1, hash: hashLine("") };
@@ -360,11 +423,11 @@ describe("PDF end-of-note slicing (Issue #5)", () => {
 			strokes: [{ id: "pen", anchor, tool: "pen", color: "ink", size: 2, points: [[10, y, 0.5], [40, y, 0.5]] }],
 			textBoxes: [{ id: "label", anchor, x: 60, y, value: "Seite 3" }],
 		});
-		const slices = hostDivs[0].querySelectorAll(".pl-reading-room-slice");
-		expect(slices).toHaveLength(2);
-		expect(slices[0].querySelector("PATH")).toBeNull();
-		expect(slices[1].querySelector("PATH")?.getAttribute("transform")).toBe(`translate(0 ${99.25 - 2 * height})`);
-		expect(slices[1].querySelector(".pl-paper-text")?.getAttribute("transform")).toBe("translate(60 9.25)");
+		const sheets = hostDivs.filter(node => node.classList.contains("pl-print-sheet"));
+		expect(sheets).toHaveLength(3);
+		expect(sheets[1].querySelector("PATH")).toBeNull();
+		expect(sheets[2].querySelector("PATH")?.getAttribute("transform")).toBe(`translate(0 ${99.25 - 2 * height})`);
+		expect(sheets[2].querySelector(".pl-paper-text")?.getAttribute("transform")).toBe("translate(60 9.25)");
 	});
 
 	it("reserves a complete stroke across a cut even when print collapses blank lines", async () => {
@@ -551,7 +614,9 @@ describe("PDF end-of-note slicing (Issue #5)", () => {
 			sections: [{ type: "paragraph", startLine: 0, endLine: 0 }],
 			blocks: [{ tag: "DIV", innerTag: "P", top: 0, height: 24 }],
 		});
-		expect(hostDivs[0].querySelectorAll(".pl-reading-room-slice")).toHaveLength(2);
+		const slices = hostDivs[0].querySelectorAll(".pl-reading-room-slice");
+		expect(slices).toHaveLength(2);
+		expect(slices[1].style.height).toBe("1px");
 	});
 
 	it("does not unconditionally apply mix-blend-mode: multiply to .pl-reading-slice-svg in styles.css", () => {

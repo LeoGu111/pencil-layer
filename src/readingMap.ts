@@ -319,7 +319,7 @@ function knownPageSize(size: unknown): size is string {
 /** Keep explicit print options, filling only missing or invalid sheet geometry from the editor. */
 export function resolvePrintConfig(raw: unknown, guide: { pageSize: string; landscape: boolean } | null): Record<string, unknown> {
 	const cfg = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-	if (knownPageSize(cfg.pageSize) || !guide) return cfg;
+	if (!guide || (knownPageSize(cfg.pageSize) && cfg.pageSize !== guide.pageSize)) return cfg;
 	return {
 		...cfg,
 		pageSize: guide.pageSize,

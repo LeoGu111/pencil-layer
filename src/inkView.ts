@@ -30,7 +30,7 @@ import { GeometryGuideController } from "./geometryGuideView";
 import { CanvasHudController } from "./hudView";
 import { GRAPHITE_FILTER_ID, meanPressure, strokePaintSpec } from "./inkStyle";
 import { SelectionMenuController } from "./menuView";
-import { pageGuideMetrics } from "./pageGuides";
+import { type EditorSheets, pageGuideMetrics } from "./pageGuides";
 import { PageGuidesController } from "./pageGuidesView";
 import { TapToTypeController } from "./tapToTypeView";
 import { ZoomController } from "./zoomView";
@@ -1206,14 +1206,14 @@ export class InkView implements PluginValue {
 	}
 
 	/** Unzoomed source line positions measured from the first sheet, including the inline title. */
-	printLineTops(path: string, lines: readonly string[]): ((line: number) => number) | undefined {
+	printSheets(path: string, lines: readonly string[]): EditorSheets | undefined {
 		const { view, geo } = this;
 		if (!geo || this.path !== path || !view.contentDOM.getClientRects().length) return;
 		const doc = view.state.doc;
 		if (doc.lines !== lines.length || doc.toString() !== lines.join("\n")) return;
 		const origin = overlayOrigin(view);
 		const tops = new Map<number, number>();
-		return line => {
+		const lineTop = (line: number) => {
 			let top = tops.get(line);
 			if (top === undefined) {
 				top = unzoomedLineTop(view, doc.line(line + 1).from, origin) - geo.guideStartY;
@@ -1221,6 +1221,7 @@ export class InkView implements PluginValue {
 			}
 			return top;
 		};
+		return { pageCount: this.pageGuides.pageCount, lineTop };
 	}
 
 	/** Ensure `.cm-content` has scrollable bottom room when ink is visible. */

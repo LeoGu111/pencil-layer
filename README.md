@@ -226,7 +226,9 @@ Choose **Screenshot** in the lasso menu to open a dialog with a crop frame aroun
 
 ### Reading view and PDF export
 
-For A4 layouts, export from the open editor with the same orientation as the page guides, default margins and 100% scale. Ink Pages uses the editor's line positions for free drawings and text boxes, including space above the first line for a visible inline title. Word highlights still follow the printed text. When the editor is unavailable or the paper settings differ, the export uses the rendered Markdown layout.
+For A4 layouts, export from the open editor with **Include ink**, the same orientation as the page guides, default margins and 100% scale. Ink Pages uses the editor's sheets for free drawings and text boxes, including space for a visible inline title. A stroke crossing a dashed line continues on the next sheet. Blank sheets you explicitly added are included. Word highlights follow the printed text.
+
+If a Markdown block spans a sheet boundary, Ink Pages lets the browser paginate the note so the text stays readable. This also applies when the editor is unavailable, the blocks cannot be matched to the source, or the paper settings differ. Page breaks can then differ from the guides.
 
 - Ink shows in **Reading view**, placed next to the same blocks as in the editor. Ink below a paragraph or below the end of the note gets room so it doesn't cover the next block.
 - **Export to PDF:** Obsidian's own **Export to PDF** includes ink when **Include ink in PDF export** is on (the default, per device). For a single export, use **⋯ → PDF → Include ink** and tap **Export PDF**, or use the commands to export with or without ink. They don't change the toggle.
@@ -357,7 +359,7 @@ The current tool, pen preset, colors, highlighter width, and active guide angles
 
 ## Known limitations
 
-- Ink is placed by line in the editor. **Reading view and PDF** place it by block, so inside complex blocks (callouts, tables, embeds, images inside paragraphs) ink can sit a few pixels differently.
+- **Reading view** and PDFs using browser pagination place ink by block. Inside callouts, tables, embeds and paragraphs with images, ink can sit a few pixels differently.
 - Loose (line-anchored) ink that crosses a page break inside a multi-line block breaks wherever the browser breaks the block. Use **Page boundary guides** to align diagrams cleanly with page breaks.
 - Width matters: keep **Readable line length** on so ink lines up across devices and window sizes. With it off, ink stays at its pixel position while the text re-wraps.
 - PDF export on iPad/iPhone has been tested less than on desktop.

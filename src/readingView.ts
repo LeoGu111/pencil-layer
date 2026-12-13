@@ -14,7 +14,8 @@
  * the whole note into ONE container and runs the post-processors once on it with
  * `getSectionInfo: () => null`. We return a promise (the export awaits it), wait for embeds and
  * images, then match the container's top-level blocks to the note's sections from the metadata
- * cache (`alignBlocks`) and draw each block's ink like a Reading view section. Skipped entirely when
+ * cache (`alignBlocks`). Matching editor sheets get one viewport each. Other layouts draw ink by
+ * block like Reading view and split continuations at print boundaries. Skipped entirely when
  * "Include ink in PDF export" is off on this device. The DOM may live in another window: always
  * use `el.ownerDocument` / `el.win`, never the globals.
  *
@@ -22,7 +23,7 @@
  */
 import { App, MarkdownPostProcessorContext, MarkdownRenderChild, MarkdownView, Platform, Plugin, TFile } from "obsidian";
 import { dashArray, isCenterline, strokeToPath, bbox } from "./geometry";
-import { InkFile, Stroke, emptyInk, isEmptyInk, penStyleOf, resolveAnchor } from "./model";
+import { InkFile, PaperTextBox, Stroke, emptyInk, isEmptyInk, penStyleOf, resolveAnchor } from "./model";
 import type { PencilSettings } from "./settings";
 import { boxHeight, renderBox } from "./paperText";
 import { InkTarget, PAPER_INK, inkColor } from "./inkColor"; // [Stage L]
@@ -33,7 +34,7 @@ import { Row, mergeRows, rowsPath } from "./textHighlight";
 import { charNeedle, charOrigin } from "./charAnchor";
 import type { ExportOptions } from "./exportOnce";
 import { DOC_FONT_VAR, DOC_STYLE_CLASS, ExportStyle, docFontStack, inkYScale, scaleInkY } from "./docStyle";
-import { pageGuideMetrics, pageGuidePrintConfig } from "./pageGuides";
+import { type EditorSheets, pageGuideMetrics, pageGuidePrintConfig } from "./pageGuides";
 import { Band, Pager, inSlice, padExtents, planSlices } from "./printSlices";
 import {
 	LineMark,
@@ -79,7 +80,7 @@ export interface ReadingHost {
 	 * the "Include ink in PDF export" toggle / "Default export style"; consumes the override.)
 	 */
 	printOptions(path: string): ExportOptions;
-	printLineTops?(path: string, lines: readonly string[]): ((line: number) => number) | undefined;
+	printSheets?(path: string, lines: readonly string[]): EditorSheets | undefined;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -117,6 +118,8 @@ interface Layout {
 	yScale?: number;
 	/** Tracks page positions across print sections, including forced continuation breaks. */
 	pager?: Pager;
+	/** Collect character-anchored paths in sheet coordinates after measuring the printed words. */
+	sheetInk?: { top: number; paths: PlacedPath[] };
 	fixedPageBreaks?: boolean;
 	editorTop?: (line: number) => number;
 	/** Viewport Y of the print root's top edge (page 1 start) for page-offset slicing. */
@@ -425,6 +428,10 @@ function createReadingSvg(doc: Document, cls: string, width: number, height: num
 	return svg;
 }
 
+// SVG fragment references are document-wide. A mobile print root can coexist
+// with a reading pane whose pattern becomes hidden under @media print.
+let paperPatternId = 0;
+
 /** Append `<defs>` (graphite grain filter and/or paper pattern) plus background `<rect>` behind ink groups. */
 function appendReadingDefs(
 	doc: Document,
@@ -434,11 +441,11 @@ function appendReadingDefs(
 		paperTemplate?: Exclude<PaperTemplate, "none">;
 		paperWidth: number;
 		paperHeight: number;
-		patId: string;
 	},
 ): void {
 	if (!opts.graphite && !opts.paperTemplate) return;
 	const defs = svgEl(doc, "defs");
+	const patId = opts.paperTemplate ? `pl-paper-rd-${opts.paperTemplate}-${++paperPatternId}` : "";
 	if (opts.graphite) {
 		const filter = svgEl(doc, "filter");
 		filter.setAttribute("id", GRAPHITE_FILTER_ID);
@@ -469,7 +476,7 @@ function appendReadingDefs(
 	if (opts.paperTemplate) {
 		const spec = paperPatternSpec(opts.paperTemplate);
 		const pat = svgEl(doc, "pattern");
-		pat.setAttribute("id", opts.patId);
+		pat.setAttribute("id", patId);
 		pat.setAttribute("width", String(spec.width));
 		pat.setAttribute("height", String(spec.height));
 		pat.setAttribute("patternUnits", "userSpaceOnUse");
@@ -503,7 +510,7 @@ function appendReadingDefs(
 		rect.setAttribute("y", "0");
 		rect.setAttribute("width", String(Math.max(1, opts.paperWidth)));
 		rect.setAttribute("height", String(Math.max(1, opts.paperHeight)));
-		rect.setAttribute("fill", `url(#${opts.patId})`);
+		rect.setAttribute("fill", `url(#${patId})`);
 		svg.appendChild(rect);
 	}
 }
@@ -541,6 +548,53 @@ function paintPath(
 		else el.style.fill = color;
 	}
 	return useGraphite;
+}
+
+interface PlacedPath extends Band {
+	s: Stroke;
+	d: string;
+	x: number;
+	y: number;
+}
+
+interface PlacedBox {
+	box: PaperTextBox;
+	y: number;
+	bottom: number;
+}
+
+/** Paint a band of the drawing in its own viewport. Only crossing strokes/boxes
+ * appear in more than one viewport, clipped at the same coordinate on both sides. */
+function drawPrintBand(
+	el: HTMLElement, width: number, band: Band, paths: PlacedPath[], boxes: PlacedBox[],
+	paperTemplate: Exclude<PaperTemplate, "none"> | undefined,
+): void {
+	const doc = el.ownerDocument;
+	const height = Math.max(1, Math.round((band.to - band.from) * 1000) / 1000);
+	const svg = createReadingSvg(doc, `${SVG_CLASS} pl-reading-slice-svg`, width, height, true, true);
+	const hl = svgEl(doc, "g");
+	hl.setAttribute("class", "pl-hl");
+	const pen = svgEl(doc, "g");
+	pen.setAttribute("class", "pl-pen");
+	let graphite = false;
+	for (const item of paths) {
+		if (!inSlice(item, band)) continue;
+		const p = svgEl(doc, "path");
+		p.setAttribute("d", item.d);
+		const ty = item.y - band.from;
+		const r2 = (v: number) => Math.round(v * 100) / 100;
+		if (ty !== 0 || item.x !== 0) p.setAttribute("transform", `translate(${r2(item.x)} ${r2(ty)})`);
+		if (paintPath(p, item.s, "paper")) graphite = true;
+		(item.s.tool === "highlighter" ? hl : pen).appendChild(p);
+	}
+	for (const { box, y, bottom } of boxes) {
+		if (inSlice({ from: y, to: bottom }, band)) pen.appendChild(renderBox(doc, box, y - band.from));
+	}
+	appendReadingDefs(doc, svg, {
+		graphite, paperTemplate, paperWidth: width, paperHeight: height,
+	});
+	svg.append(hl, pen);
+	el.appendChild(svg);
 }
 
 /** Remove our drawing from a section element. */
@@ -686,7 +740,7 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 	let drawn = 0;
 	let needsGraphite = false;
 	let inkBottom = -Infinity;
-	const placed: { s: Stroke; d: string; x: number; y: number; from: number; to: number }[] = [];
+	const placed: PlacedPath[] = [];
 	const addPath = (s: Stroke, d: string, y: number, x = 0, band?: Band): SVGPathElement | null => {
 		if (!d) return null;
 		const p = svgEl(doc, "path");
@@ -728,9 +782,15 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 			y = scaleInkY(y, anchorTop, strokeCenterY(s), lay.yScale, box);
 		}
 		const band = { from: y + strokeTop(s), to: y + strokeBottom(s) };
+		if (lay.sheetInk) {
+			const { paths, top } = lay.sheetInk;
+			paths.push({ s, d: pathOf(s), x, y: top + y, from: top + band.from, to: top + band.to });
+			continue;
+		}
 		addPath(s, pathOf(s), y, x, band);
 		inkBottom = Math.max(inkBottom, band.to);
 	}
+	if (lay.sheetInk && drawn === 0) return 0;
 
 	const placedBoxes = boxes.map(({ box, line }) => {
 		const y = paperY(line, box.y) + box.y;
@@ -744,7 +804,10 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 	const sectionEnd = sectionTop + height;
 	const pageRoom = pager?.room(sectionEnd) ?? Infinity;
 	const firstRoom = lay.fixedPageBreaks && pager && sectionEnd > 0 && pageRoom === pager.pageHeight ? 0 : pageRoom;
-	const requestedRoom = requestedPages > 1 && pager ? requestedPages * pager.pageHeight - sectionEnd : 0;
+	// A blank final sheet needs a page start, not a full-height spacer. A few
+	// pixels of print-only reflow after a full spacer could create another page.
+	const requestedRoom = requestedPages > 1 && pager
+		? (requestedPages - 1) * pager.pageHeight + (activePaper ? pager.pageHeight : 1) - sectionEnd : 0;
 	// In guided print, cosmetic padding past a cut would create a trailing blank sheet.
 	const pad = lay.fixedPageBreaks ? 0 : atEnd ? 2 : 4;
 	// A shorter print line height can collapse the blank lines containing a drawing.
@@ -765,7 +828,6 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 		paperTemplate: activePaper,
 		paperWidth: svgW,
 		paperHeight: paperH,
-		patId: activePaper ? `pl-paper-rd-${activePaper}` : "",
 	});
 	svg.append(gHl, gPen);
 
@@ -774,6 +836,7 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 	if (!el.classList.contains(HOST_CLASS)) el.classList.add(HOST_CLASS);
 	el.classList.toggle(FINAL_HOST_CLASS, atEnd);
 	el.appendChild(svg);
+	if (lay.sheetInk) return drawn;
 	// Room for ink in collapsed blank lines and in continuations across printed sheets.
 	if (pager && roomPx > firstRoom) {
 		const extents = lay.fixedPageBreaks ? [] : padExtents([
@@ -805,36 +868,7 @@ function drawSection(el: HTMLElement, lay: Layout, ink: InkFile): number {
 				const sliceH = Math.max(1, Math.round((slice.to - slice.from) * 1000) / 1000);
 				const div = el.createDiv({ cls: `${ROOM_CLASS} ${ROOM_SLICE_CLASS}`, attr: { "aria-hidden": "true" } });
 				div.style.height = `${sliceH}px`;
-				const sliceSvg = createReadingSvg(doc, `${SVG_CLASS} pl-reading-slice-svg`, w, sliceH, multiply, true);
-				const sgHl = svgEl(doc, "g");
-				sgHl.setAttribute("class", "pl-hl");
-				const sgPen = svgEl(doc, "g");
-				sgPen.setAttribute("class", "pl-pen");
-				for (const { box, y, bottom } of placedBoxes) {
-					if (inSlice({ from: y - height, to: bottom - height }, slice))
-						sgPen.appendChild(renderBox(doc, box, y - height - slice.from));
-				}
-				let sliceGraphite = false;
-				for (const item of placed) {
-					const localBand = { from: item.from - height, to: item.to - height };
-					if (!inSlice(localBand, slice)) continue;
-					const p = svgEl(doc, "path");
-					p.setAttribute("d", item.d);
-					const ty = item.y - height - slice.from;
-					const r2 = (v: number) => Math.round(v * 100) / 100;
-					if (ty !== 0 || item.x !== 0) p.setAttribute("transform", `translate(${r2(item.x)} ${r2(ty)})`);
-					if (paintPath(p, item.s, target)) sliceGraphite = true;
-					(item.s.tool === "highlighter" ? sgHl : sgPen).appendChild(p);
-				}
-				appendReadingDefs(doc, sliceSvg, {
-					graphite: sliceGraphite,
-					paperTemplate: activePaper,
-					paperWidth: w,
-					paperHeight: sliceH,
-					patId: activePaper ? `pl-paper-rd-${activePaper}-s${si}` : "",
-				});
-				sliceSvg.append(sgHl, sgPen);
-				div.appendChild(sliceSvg);
+				drawPrintBand(div, w, { from: height + slice.from, to: height + slice.to }, placed, placedBoxes, activePaper);
 				lastSlice = div;
 			}
 			if (lastSlice) pager.pageAt(sectionTop + (lastSlice.getBoundingClientRect().top - top) / sy);
@@ -1260,17 +1294,104 @@ export class ReadingInk {
 		});
 	}
 
+	/** Keep the sheet boundaries independent of paragraph margins, collapsed blank
+	 * lines and the print engine's pagination. Leave large or unmatched Markdown
+	 * blocks to normal pagination instead of clipping their text at a sheet edge. */
+	private drawEditorSheets(
+		container: HTMLElement, blocks: HTMLElement[], hosts: Host[], lines: readonly string[], ink: InkFile,
+		editor: EditorSheets, width: number, height: number, yScale: number,
+	): boolean {
+		const root = container.parentElement;
+		if (!root) return false;
+		const titles = Array.from(root.children).filter(el => el !== container && /^H[1-6]$/.test(el.tagName)) as HTMLElement[];
+		const byBlock = new Map(hosts.map(host => [host.el, host]));
+		const positions = new Map<HTMLElement, number>();
+		let bottom = 0;
+		for (const el of [...titles, ...blocks]) {
+			const host = byBlock.get(el);
+			const h = el.getBoundingClientRect().height;
+			if (!host && !/^H[1-6]$/.test(el.tagName) && h > 0) return false;
+			if (host && (host.lineStart >= lines.length || host.lineEnd >= lines.length)) return false;
+			const y = Math.max(bottom, host ? editor.lineTop(host.lineStart) : 0);
+			const sheet = Math.floor(y / height);
+			const top = y - sheet * height;
+			if (top + h > height || sheet >= editor.pageCount) return false;
+			positions.set(el, y);
+			bottom = y + h;
+		}
+
+		const paths: PlacedPath[] = [];
+		const anchored = emptyInk();
+		let count = Math.max(1, editor.pageCount, ink.pageCount ?? 1);
+		for (const s of ink.strokes) {
+			if (s.char || s.text) {
+				anchored.strokes.push(s);
+				continue;
+			}
+			if (!s.points.length) continue;
+			const y = editor.lineTop(resolveLine(s, lines));
+			const to = y + strokeBottom(s);
+			paths.push({ s, d: pathOf(s), x: 0, y, from: y + strokeTop(s), to });
+			count = Math.max(count, Math.ceil(to / height));
+		}
+		if (anchored.strokes.length && !hosts.length) return false;
+		const boxes = (ink.textBoxes ?? []).map(box => {
+			const y = editor.lineTop(resolveAnchor(lines, box.anchor)) + box.y;
+			const bottom = y + boxHeight(container.ownerDocument, box);
+			count = Math.max(count, Math.ceil(bottom / height));
+			return { box, y, bottom };
+		});
+		const { paperTemplate, includePaperInPdf } = this.paperOptions();
+		const paper = includePaperInPdf && paperTemplate !== "none" ? paperTemplate : undefined;
+		const sheets = Array.from({ length: count }, () => {
+			const sheet = container.createDiv({ cls: "pl-print-sheet" });
+			sheet.style.height = `${height}px`;
+			sheet.style.width = `${width}px`;
+			return { sheet, paths: [] as PlacedPath[], boxes: [] as PlacedBox[] };
+		});
+		for (const [el, y] of positions) {
+			const index = Math.floor(y / height);
+			el.classList.add("pl-print-block");
+			el.style.top = `${y - index * height}px`;
+			sheets[index].sheet.appendChild(el);
+		}
+		if (anchored.strokes.length) {
+			const drawnIds = new Set<string>();
+			hosts.forEach(({ el, lineStart, lineEnd }, i) => {
+				const range = ownedRange(lines, lineStart, lineEnd, { nextStart: hosts[i + 1]?.lineStart ?? lines.length, isFirst: i === 0 });
+				const sheetInk = { top: positions.get(el)!, paths };
+				drawSection(el, { lines, lineStart, lineEnd, range, print: true, sheetInk, yScale, drawnIds }, anchored);
+			});
+			const order = new Map(ink.strokes.map((s, i) => [s, i]));
+			paths.sort((a, b) => order.get(a.s)! - order.get(b.s)!);
+		}
+		// Avoid scanning the entire drawing for each sheet on long handwritten notes.
+		for (const path of paths) {
+			for (let i = Math.max(0, Math.floor(path.from / height)); i < count && i * height < path.to; i++) sheets[i].paths.push(path);
+		}
+		for (const box of boxes) {
+			for (let i = Math.max(0, Math.floor(box.y / height)); i < count && i * height < box.bottom; i++) sheets[i].boxes.push(box);
+		}
+		sheets.forEach(({ sheet, paths, boxes }, i) =>
+			drawPrintBand(sheet, width, { from: i * height, to: (i + 1) * height }, paths, boxes, paper));
+		return true;
+	}
+
 	private layoutPrint(container: HTMLElement, file: TFile, text: string, ink: InkFile, cfg: unknown, page: HTMLElement | null, style: ExportStyle): void {
 		const lines = splitLines(text);
-		const { hosts } = this.printBlocks(container, file);
+		const guide = pageGuideMetrics(this.host.getSettings().pageGuide);
+		const pageHeight = Math.floor(printAreaHeight(cfg) - PRINT_PAGE_CLEARANCE);
+		const matching = guide && guide.height === pageHeight && guide.width === Math.round(printAreaWidth(cfg));
+		if (matching) {
+			page?.classList.add("pl-print-guided");
+			container.classList.add("pl-print-stack");
+		}
+		const { blocks, hosts } = this.printBlocks(container, file);
 		// Document style: its body text has its own line height; ink was drawn against the editor's.
 		const yScale = style === "document" ? inkYScale(lineHeightOf(container), this.editorLineHeight(file.path)) : 1;
-		const pageHeight = Math.floor(printAreaHeight(cfg) - PRINT_PAGE_CLEARANCE);
 		const printTop = (page ?? container).getBoundingClientRect().top;
-		const guide = pageGuideMetrics(this.host.getSettings().pageGuide);
-		const hasDrawing = ink.textBoxes?.length || ink.strokes.some(s => !s.char && !s.text);
-		const editorTop = hasDrawing && guide && guide.height === pageHeight && guide.width === Math.round(printAreaWidth(cfg))
-			? this.host.printLineTops?.(file.path, lines) : undefined;
-		this.drawHosts(container, lines, hosts, ink, yScale, pageHeight, printTop, editorTop);
+		const editor = matching ? this.host.printSheets?.(file.path, lines) : undefined;
+		if (editor && guide && this.drawEditorSheets(container, blocks, hosts, lines, ink, editor, guide.width, guide.height, yScale)) return;
+		this.drawHosts(container, lines, hosts, ink, yScale, pageHeight, printTop, editor?.lineTop);
 	}
 }

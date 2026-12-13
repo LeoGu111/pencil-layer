@@ -26,6 +26,8 @@ it("inherits missing sheet dimensions without dropping explicit PDF options", ()
 	expect(resolvePrintConfig({ margin: "2", downscalePercent: 80 }, guide))
 		.toEqual({ ...guide, margin: "2", downscalePercent: 80 });
 	expect(resolvePrintConfig({ landscape: false }, guide)).toEqual({ pageSize: "A3", landscape: false });
+	expect(resolvePrintConfig({ pageSize: "A3" }, guide)).toEqual(guide);
+	expect(resolvePrintConfig({ pageSize: "A3", landscape: false }, guide)).toEqual({ pageSize: "A3", landscape: false });
 	expect(resolvePrintConfig({ pageSize: "Legal" }, guide)).toEqual({ pageSize: "Legal" });
 	expect(pageSpec(resolvePrintConfig({ pageSize: "constructor" }, null))).toEqual(pageSpec({ pageSize: "Letter" }));
 });
