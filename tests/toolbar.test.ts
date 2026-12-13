@@ -702,8 +702,10 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(h.getSettings().penColor).toBe("#03468F");
 		expect(h.popover()?.hasClass("pl-popover-pen")).toBe(true);
 
-		// Tap 2nd favorite again while selected -> opens favorite color/settings popover.
+		// Repeated taps keep the same panel. Only the edit button opens settings.
 		clickEl(h.popover()!.findAll(b => b.hasClass("pl-fav-slot"))[1]);
+		expect(h.popover()?.hasClass("pl-popover-pen")).toBe(true);
+		clickEl(h.popover()!.findAll(b => b.getAttribute("aria-label") === "Edit selected pen")[0]);
 		const favPop = h.popover();
 		expect(favPop).not.toBeNull();
 		expect(favPop!.hasClass("pl-popover-favorite")).toBe(true);
@@ -714,12 +716,67 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(h.getSettings().penFavorites[1].color).toBe("#10B981");
 		expect(h.popover()).toBeNull();
 
-		// Pinning current pen via + still works.
+		// Already saved, so + must not create another copy.
 		clickEl(penBtn);
 		const addFavBtn = h.popover()!.querySelector(".pl-fav-add");
-		expect(addFavBtn).toBeDefined();
+		expect(addFavBtn!.getAttribute("aria-disabled")).toBe("true");
 		clickEl(addFavBtn!);
 		expect(h.getSettings().penFavorites.some((f) => f.color === "#10B981")).toBe(true);
+	});
+
+	it("switches saved pens without inheriting dashed lines or overwriting another preset's width", () => {
+		const h = createHarness({ isMobile: true });
+		h.host.updateSettings({ penPreset: "dashed", penWidths: { thin: 1.6, dashed: 3, thick: 5 } });
+		clickEl(h.visibleButtons().find(b => b.dataset.tool === "pen")!);
+		const panel = h.popover()!;
+		const slots = () => panel.findAll(b => b.hasClass("pl-fav-slot"));
+		const favorites = h.getSettings().penFavorites;
+		expect(slots().some(b => b.hasClass("is-active"))).toBe(false);
+		for (const i of [1, 3, 0, 2, 2, 1]) {
+			clickEl(slots()[i]);
+			const fav = favorites[i];
+			expect(h.getSettings()).toMatchObject({
+				penPreset: "thin", penFeel: fav.feel, penColor: fav.color,
+				penWidths: { thin: fav.width, dashed: 3, thick: 5 },
+			});
+			expect(slots().map(b => b.getAttribute("aria-pressed"))).toEqual(favorites.map((_, j) => String(i === j)));
+			expect(h.popover()).toBe(panel);
+		}
+	});
+
+	it("selects just the tapped slot when two favorites are identical", () => {
+		const h = createHarness({ isMobile: true });
+		const first = h.getSettings().penFavorites[0];
+		h.host.updateSettings({ penFavorites: [first, { ...first, id: "duplicate" }] });
+		clickEl(h.visibleButtons().find(b => b.dataset.tool === "pen")!);
+		const slots = () => h.popover()!.findAll(b => b.hasClass("pl-fav-slot"));
+		expect(slots().map(b => b.hasClass("is-active"))).toEqual([true, false]);
+		clickEl(slots()[1]);
+		expect(slots().map(b => b.hasClass("is-active"))).toEqual([false, true]);
+	});
+
+	it("appends a different width and replaces only the chosen slot when full", () => {
+		const h = createHarness({ isMobile: true });
+		const firstThree = h.getSettings().penFavorites.slice(0, 3);
+		h.host.updateSettings({ penFavorites: firstThree, penWidths: { thin: 2, dashed: 3, thick: 5 } });
+		clickEl(h.visibleButtons().find(b => b.dataset.tool === "pen")!);
+		const save = () => clickEl(h.popover()!.querySelector(".pl-fav-add")!);
+		save();
+		const full = h.getSettings().penFavorites;
+		expect(full.slice(0, 3)).toEqual(firstThree);
+		expect(full[3]).toMatchObject({ width: 2, preset: "thin" });
+		h.host.updateSettings({ penPreset: "dashed" });
+		save();
+		const choices = () => h.popover()!.findAll(b => b.hasClass("pl-menu-item"));
+		clickEl(choices()[4]);
+		expect(h.getSettings().penFavorites).toEqual(full);
+		save();
+		clickEl(choices()[1]);
+		expect(h.getSettings().penFavorites).toEqual([full[0], { ...full[0], id: full[1].id, preset: "dashed", width: 3 }, full[2], full[3]]);
+		const slots = () => h.popover()!.findAll(b => b.hasClass("pl-fav-slot"));
+		clickEl(slots()[0]);
+		clickEl(slots()[1]);
+		expect(h.getSettings().penPreset).toBe("dashed");
 	});
 
 	it.each(["pointercancel", "lostpointercapture"])("rolls back a width preview on %s", (end) => {

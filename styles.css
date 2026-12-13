@@ -643,7 +643,7 @@ body.theme-dark {
 	transition: transform 0.1s var(--pl-ease-spring), background-color 0.12s ease, color 0.12s ease;
 }
 
-.ink-pages-toolbar .pl-btn:active:not(.is-disabled) {
+.ink-pages-toolbar .pl-btn:active:not(.is-disabled, .pl-fav-slot) {
 	transform: scale(0.92);
 }
 

@@ -55,6 +55,7 @@ export interface PenWidths {
 export interface PenFavorite {
 	id: string;
 	label: string;
+	preset: PenPreset;
 	feel: PenFeel;
 	color: string;
 	width: number;
@@ -295,10 +296,10 @@ export const PEN_WIDTH_MIN = 0.5;
 export const PEN_WIDTH_MAX = 20;
 
 export const DEFAULT_PEN_FAVORITES: readonly PenFavorite[] = [
-	{ id: "fav-1", label: "Fine", feel: "ball", color: "ink", width: 1.6 },
-	{ id: "fav-2", label: "Fountain", feel: "notes", color: "#03468F", width: 2.0 },
-	{ id: "fav-3", label: "Accent", feel: "ball", color: "#FF0000", width: 1.4 },
-	{ id: "fav-4", label: "Sketch", feel: "pencil", color: "ink", width: 2.4 },
+	{ id: "fav-1", label: "Fine", preset: "thin", feel: "ball", color: "ink", width: 1.6 },
+	{ id: "fav-2", label: "Fountain", preset: "thin", feel: "notes", color: "#03468F", width: 2.0 },
+	{ id: "fav-3", label: "Accent", preset: "thin", feel: "ball", color: "#FF0000", width: 1.4 },
+	{ id: "fav-4", label: "Sketch", preset: "thin", feel: "pencil", color: "ink", width: 2.4 },
 ];
 
 /** Hold delay bounds/default for snap to shape (ms). */
@@ -501,6 +502,8 @@ export function sanitizePenFavorites(raw: unknown): PenFavorite[] {
 		return {
 			id: typeof obj.id === "string" && obj.id.trim() !== "" ? obj.id.trim() : def.id,
 			label: typeof obj.label === "string" && obj.label.trim() !== "" ? obj.label.trim() : def.label,
+			// Older favorites stored a width and feel, but no line preset. Use a solid line.
+			preset: oneOf(PRESETS, obj.preset, "thin"),
 			feel: FEELS.includes(obj.feel as PenFeel) ? (obj.feel as PenFeel) : def.feel,
 			color: isValidToolColor(PEN_COLORS, obj.color, false) ? obj.color : def.color,
 			width: sanitizeWidth(obj.width, def.width),

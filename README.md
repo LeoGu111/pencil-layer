@@ -184,7 +184,9 @@ Tap the **Ruler** button (ruler icon) to activate the straight ruler (`Lineal`),
 
 ### Pen favorites
 
-Tap the active pen to find **Saved pens**. Tap a favorite to recall its width, color and pen feel. Tap the selected favorite again to edit it. Use **+** to save the current pen. The toolbar holds up to four favorites. To change one color in the strip, tap the active swatch and choose a new color.
+Tap the active pen to find **Saved pens**. Each favorite recalls its line preset, width, color and pen feel. Tapping the same pen again keeps it selected. Use the sliders icon to edit the selected pen. Tap **+** to save a new pen. If all four slots are full, choose which pen to replace. The other pens stay in place. Older favorites use a solid line until you save a different preset.
+
+To change one color in the strip, tap the active swatch and choose a new color.
 
 ### Scribble to erase and Pencil gestures
 

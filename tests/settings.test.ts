@@ -579,16 +579,22 @@ describe("Apple Pencil feel, tilt & gestures settings", () => {
 			],
 		}).penFavorites;
 		expect(custom).toEqual([
-			{ id: "c1", label: "My Note", feel: "calligraphy", color: "#007355", width: 3.2 },
+			{ id: "c1", label: "My Note", preset: "thin", feel: "calligraphy", color: "#007355", width: 3.2 },
 			{
 				id: DEFAULT_PEN_FAVORITES[1].id,
 				label: DEFAULT_PEN_FAVORITES[1].label,
+				preset: "thin",
 				feel: DEFAULT_PEN_FAVORITES[1].feel,
 				color: DEFAULT_PEN_FAVORITES[1].color,
 				width: DEFAULT_PEN_FAVORITES[1].width,
 			},
 		]);
 		expect(Object.keys(splitPatch({ penFavorites: [...DEFAULT_PEN_FAVORITES] }).local)).toEqual([]);
+	});
+
+	it("keeps saved line presets and defaults missing or invalid ones to solid ink", () => {
+		const penFavorites = ["dashed", "thick", undefined, "unknown"].map(preset => ({ ...DEFAULT_PEN_FAVORITES[0], preset }));
+		expect(sanitizeSynced({ penFavorites }).penFavorites.map(f => f.preset)).toEqual(["dashed", "thick", "thin", "thin"]);
 	});
 
 	it("stores per-device paperTemplate and includePaperInPdf cleanly in local storage", () => {

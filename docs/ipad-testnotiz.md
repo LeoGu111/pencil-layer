@@ -4,7 +4,11 @@ Kopiere diese Datei als eigene Notiz in einen Test-Vault. Der lokale Build beste
 
 ## Werkzeugleiste im geteilten Fenster
 
-Tippe auf den aktiven Stift. Wähle unter **Saved pens** einen Stift aus und tippe ihn erneut an, um ihn zu bearbeiten. Verkleinere das Fenster in Split View und drehe das iPad. Prüfe, ob die Farben entweder in der Leiste oder im Stiftmenü erreichbar sind. Verschiebe die Leiste an den linken Rand und prüfe das Menü erneut.
+Tippe auf den aktiven Stift und wähle eine gestrichelte Linie. Wechsle unter **Saved pens** schnell zwischen mehreren Stiften und tippe zweimal auf denselben. Das Menü soll offen bleiben und genau einen Stift markieren. Zeichne mit dem Apple Pencil und scrolle sofort mit einem Finger. Prüfe, ob Farbe, Breite und Linientyp zum gewählten Stift passen.
+
+Bearbeite den ausgewählten Stift über das Reglersymbol. Speichere mit **+** eine andere Strichbreite. Wenn alle vier Plätze belegt sind, wähle den zu ersetzenden Stift. Prüfe nach dem Neustart, ob alle anderen Stifte ihren Platz und ihre Einstellungen behalten haben.
+
+Verkleinere das Fenster in Split View und drehe das iPad. Prüfe, ob die Farben entweder in der Leiste oder im Stiftmenü erreichbar sind. Verschiebe die Leiste an den linken Rand und prüfe das Menü erneut.
 
 Öffne **⋯** und wechsle zwischen **Page**, **Tools** und **PDF**. Bei wenig Platz findest du Lineal, Formen, Formeln und gegebenenfalls Rückgängig und Wiederholen über den drei Reitern. Schalte unter **Tools** die Handschrift aus und wähle anschließend den Stift. Zeichne einen Strich und scrolle gleich danach mit einem Finger.
 

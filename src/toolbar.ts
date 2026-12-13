@@ -33,6 +33,7 @@ import {
 	HOLD_MS_CHOICES,
 	HighlighterWidth,
 	PaletteColor,
+	PenFavorite,
 	PenFeel,
 	PenPreset,
 	PencilSettings,
@@ -192,6 +193,8 @@ export class InkToolbar {
 	private shownEye: boolean | null = null;
 	private readonly optionsEl: HTMLElement;
 	private optionsKind: OptionsKind | null = null;
+	private selectedFavIndex = -1;
+	/** In the favorite menu, null means choosing a slot to replace. */
 	private editingFavIndex: number | null = null;
 	private colorSlotBtns: { btn: HTMLElement; dot: HTMLElement; value: string }[] = [];
 	private selectedColorSlot: { pen: number | null; highlighter: number | null } = { pen: null, highlighter: null };
@@ -417,7 +420,7 @@ export class InkToolbar {
 		this.eyeBtn.toggleClass("is-active", !s.inkVisible);
 		// A tool popover belongs to the active tool.
 		const k = this.popoverKind;
-		if (k === "favorite" && (slim || s.verticalSpace || s.paperInput !== "ink" || s.tool !== "pen" || this.editingFavIndex === null || this.editingFavIndex >= s.penFavorites.length)) {
+		if (k === "favorite" && (slim || s.verticalSpace || s.paperInput !== "ink" || s.tool !== "pen" || (this.editingFavIndex !== null && this.editingFavIndex >= s.penFavorites.length))) {
 			this.closePopover();
 		} else if (k === "color" && (slim || (s.tool !== "pen" && s.tool !== "highlighter"))) {
 			this.closePopover();
@@ -720,55 +723,71 @@ export class InkToolbar {
 	// Tool options (fixed-size area)
 	// -------------------------------------------------------------------------------------------
 
+	private activeFavorite(s: PencilSettings): number {
+		const matches = (fav: PenFavorite) => fav.preset === s.penPreset && fav.feel === s.penFeel
+			&& fav.color.toLowerCase() === s.penColor.toLowerCase() && fav.width === s.penWidths[s.penPreset];
+		// Editing can produce identical pens. Keep the tapped slot as the only selection.
+		const preferred = s.penFavorites[this.selectedFavIndex];
+		return preferred && matches(preferred) ? this.selectedFavIndex : s.penFavorites.findIndex(matches);
+	}
+
 	private renderFavorites(el: HTMLElement, s: PencilSettings): void {
 		this.subtitle(el, "Saved pens");
 		const group = el.createDiv({ cls: "pl-favorites" });
+		const active = this.activeFavorite(s);
 		s.penFavorites.forEach((fav, index) => {
-			const selected = s.penFeel === fav.feel && s.penColor.toLowerCase() === fav.color.toLowerCase()
-				&& Math.abs(s.penWidths[s.penPreset] - fav.width) < 0.05;
 			const icon = PEN_FEEL_SPRITES.find((item) => item.feel === fav.feel)?.icon ?? "pen";
-			const btn = this.button(group, null, `${fav.label} (${fav.width} px · tap again to edit)`, () => {
-				if (selected) {
-					this.closePopover();
-					this.editingFavIndex = index;
-					this.togglePopover("favorite", this.toolBtns.get("pen")!);
-					return;
-				}
+			const btn = this.button(group, null, this.favoriteLabel(fav, index), () => {
+				if (index === active) return;
+				this.selectedFavIndex = index;
 				this.host.updateSettings({
-					penFeel: fav.feel, penColor: fav.color,
-					penWidths: { ...s.penWidths, [s.penPreset]: fav.width },
+					penPreset: fav.preset, penFeel: fav.feel, penColor: fav.color,
+					penWidths: { ...s.penWidths, [fav.preset]: fav.width },
 				});
 			});
 			setIcon(btn.createSpan(), icon);
 			btn.addClass("pl-fav-slot");
-			btn.toggleClass("is-active", selected);
-			btn.setAttribute("aria-pressed", String(selected));
+			btn.toggleClass("is-active", index === active);
+			btn.setAttribute("aria-pressed", String(index === active));
 			const sample = btn.createSpan({ cls: "pl-fav-ink" });
-			sample.style.background = cssColor(fav.color, "pen");
+			const color = cssColor(fav.color, "pen");
+			sample.style.background = fav.preset === "dashed"
+				? `repeating-linear-gradient(to right, ${color} 0 5px, transparent 5px 8px)` : color;
 			sample.style.height = `${Math.min(6, Math.max(2, fav.width))}px`;
 		});
-		this.button(group, "plus", "Save current pen to favorites", () => this.saveCurrentFavorite()).addClass("pl-fav-add");
+		const edit = this.button(group, "sliders-horizontal", "Edit selected pen", () => {
+			this.closePopover();
+			this.selectedFavIndex = active;
+			this.editingFavIndex = active;
+			this.togglePopover("favorite", this.toolBtns.get("pen")!);
+		});
+		this.setDisabled(edit, active < 0);
+		const add = this.button(group, "plus", "Save current pen to favorites", () => {
+			if (s.penFavorites.length < 4) this.saveCurrentFavorite(s.penFavorites.length);
+			else this.togglePopover("favorite", this.toolBtns.get("pen")!);
+		});
+		add.addClass("pl-fav-add");
+		this.setDisabled(add, active >= 0);
 	}
 
-	private saveCurrentFavorite(): void {
+	private favoriteLabel(fav: PenFavorite, index: number): string {
+		const color = fav.color === "ink" ? "Ink" : colorLabel(fav.color, "pen");
+		return `${index + 1}. ${fav.label} · ${color} · ${fav.width} px · ${fav.preset}`;
+	}
+
+	private saveCurrentFavorite(index: number): void {
 		const s = this.host.getSettings();
-		const curW = s.penWidths[s.penPreset];
-		const label = FEEL_LABELS[s.penFeel] ?? "Pen";
-		const matchIdx = s.penFavorites.findIndex((f) => f.feel === s.penFeel && f.color === s.penColor);
-		let next: typeof s.penFavorites;
-		if (matchIdx >= 0) {
-			next = s.penFavorites.map((f, i) => (i === matchIdx ? { ...f, label, width: curW } : f));
-		} else {
-			const newFav = {
-				id: `fav-${Date.now().toString(36)}`,
-				label,
-				feel: s.penFeel,
-				color: s.penColor,
-				width: curW,
-			};
-			next = [newFav, ...s.penFavorites].slice(0, 4);
-		}
-		this.host.updateSettings({ penFavorites: next });
+		const penFavorites = [...s.penFavorites];
+		penFavorites[index] = {
+			id: penFavorites[index]?.id ?? `fav-${Date.now().toString(36)}`,
+			label: FEEL_LABELS[s.penFeel],
+			preset: s.penPreset,
+			feel: s.penFeel,
+			color: s.penColor,
+			width: s.penWidths[s.penPreset],
+		};
+		this.selectedFavIndex = index;
+		this.host.updateSettings({ penFavorites });
 	}
 
 	private renderOptions(s: PencilSettings): void {
@@ -1468,8 +1487,18 @@ export class InkToolbar {
 				break;
 			case "favorite": {
 				const idx = this.editingFavIndex;
-				const fav = idx !== null ? s.penFavorites[idx] : undefined;
-				if (!fav || idx === null) break;
+				if (idx === null) {
+					this.title(el, "Choose a pen to replace");
+					s.penFavorites.forEach((pen, i) => {
+						this.menuItem(el, "replace", this.favoriteLabel(pen, i), false, () => {
+							this.saveCurrentFavorite(i);
+							this.togglePopover("pen", this.toolBtns.get("pen")!);
+						});
+					});
+					this.menuItem(el, "arrow-left", "Cancel", false, () => this.togglePopover("pen", this.toolBtns.get("pen")!));
+					break;
+				}
+				const fav = s.penFavorites[idx];
 				const updateFav = (patch: Partial<typeof fav>, alsoActive: Partial<PencilSettings> = {}) => {
 					const cur = this.host.getSettings();
 					const nextFavs = cur.penFavorites.map((f, i) => (i === idx ? { ...f, ...patch } : f));
@@ -1480,7 +1509,7 @@ export class InkToolbar {
 					label: "Stroke width",
 					width: fav.width,
 					color: fav.color,
-					dashed: false,
+					dashed: fav.preset === "dashed",
 					onCommit: (v) => {
 						const cur = this.host.getSettings();
 						updateFav({ width: v }, { penWidths: { ...cur.penWidths, [cur.penPreset]: v } });
