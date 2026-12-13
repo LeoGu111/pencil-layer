@@ -415,6 +415,7 @@ function setupScene(initialSettings: Partial<PencilSettings> = {}) {
 		canExportPdf: () => false,
 		exportPdf: vi.fn(),
 		addBlankPage: vi.fn(),
+		removeBlankPage: vi.fn(),
 		getZoom: () => 1,
 		zoomIn: vi.fn(),
 		zoomOut: vi.fn(),

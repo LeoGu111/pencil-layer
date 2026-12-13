@@ -342,6 +342,7 @@ function createHarness(opts: HarnessOpts = {}) {
 		canExportPdf: () => true,
 		exportPdf: (_v, choice) => actions.push(`export:${JSON.stringify(choice)}`),
 		addBlankPage: () => actions.push("addBlankPage"),
+		removeBlankPage: () => actions.push("removeBlankPage"),
 		getZoom: () => zoom,
 		zoomIn: () => {
 			zoom += 0.25;
@@ -807,6 +808,17 @@ describe("InkToolbar UX (issue #13)", () => {
 		const colorPop = h.popover();
 		expect(colorPop).not.toBeNull();
 		expect(colorPop!.hasClass("pl-popover-color")).toBe(true);
+	});
+
+	it("offers removal next to adding a blank page on mobile", () => {
+		const h = createHarness({ isMobile: true });
+		clickEl(h.moreButton());
+		const items = h.popover()!.findAll(el => el.hasClass("pl-menu-item"));
+		const add = items.findIndex(el => el.textContent === "Add blank page space");
+		expect(add).toBeGreaterThanOrEqual(0);
+		expect(items[add + 1].textContent).toBe("Remove last blank page");
+		clickEl(items[add + 1]);
+		expect(h.actions).toEqual(["removeBlankPage"]);
 	});
 
 	it("keeps Adjust vertical space only in Page and exits cleanly via caption or tool taps", () => {

@@ -415,6 +415,15 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 		new Notice("Added blank page space below note.", 1800);
 	}
 
+	removeBlankPage(view: MarkdownView): void {
+		const ink = this.inkViewOf(view);
+		if (!ink || !this.settings.inkVisible) {
+			new Notice("Open the note in editing view with ink visible to remove a page.");
+			return;
+		}
+		new Notice(ink.removeBlankPage() ? "Removed the last blank page." : "No blank page at the end of this note.", 2200);
+	}
+
 	getZoom(view: MarkdownView): number {
 		return this.inkViewOf(view)?.getZoom() ?? 1;
 	}
@@ -726,6 +735,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 			callback: () => this.updateSettings({ verticalSpace: !this.settings.verticalSpace }),
 		});
 		viewCommand("add-blank-page", "Add blank page space below note", (v) => this.addBlankPage(v));
+		viewCommand("remove-blank-page", "Remove last blank page", (v) => this.removeBlankPage(v));
 		viewCommand("zoom-in-page", "Zoom page in", (v) => this.zoomIn(v));
 		viewCommand("zoom-out-page", "Zoom page out", (v) => this.zoomOut(v));
 		viewCommand("zoom-reset-page", "Reset page zoom (100%)", (v) => this.resetZoom(v));

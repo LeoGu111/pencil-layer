@@ -6,7 +6,7 @@ import type { EditorView } from "@codemirror/view";
 import { docOf, svgEl } from "./dom";
 import type { BBox } from "./geometry";
 import type { InkFile, Stroke } from "./model";
-import { buildPageGuideLayout, computeCanvasBottomPadding, pageGuideMetrics, PageGuideFormat } from "./pageGuides";
+import { buildPageGuideLayout, computeCanvasLayout, pageGuideMetrics, PageGuideFormat } from "./pageGuides";
 import { PaperTemplate, paperPatternSpec } from "./paperTemplate";
 import type { PencilSettings } from "./settings";
 
@@ -88,7 +88,8 @@ export class PageGuidesController {
 
 	/**
 	 * Ensure `.cm-content` has scrollable room below the document when ink is active without
-	 * imposing an unconditional `120vh !important` height on all Markdown notes.
+	 * imposing an unconditional `120vh !important` height on all Markdown notes. Return the
+	 * minimum sheet count for the current text, drawing spaces, strokes and text boxes.
 	 */
 	syncCanvasRoom(
 		ink: InkFile | undefined,
@@ -98,7 +99,7 @@ export class PageGuidesController {
 		boxOf: (s: Stroke) => BBox,
 		guideStartY = 0,
 		textBottom = 0,
-	): void {
+	): number | undefined {
 		const cd = this.view.contentDOM;
 		if (!cd || !cd.style) return;
 		if (!hasPath || !settings.inkVisible) {
@@ -121,15 +122,14 @@ export class PageGuidesController {
 		const padding = this.view.documentPadding;
 		const docH = Math.max(0, ((this.view.contentHeight ?? 0) - (padding?.top ?? 0) - (padding?.bottom ?? 0)) / (this.view.scaleY || 1) - guideStartY);
 		const viewportHeight = sd.clientHeight || 900;
-		const pad = computeCanvasBottomPadding({
+		const { pad, pageCount, contentPages } = computeCanvasLayout({
 			format: settings.pageGuide,
 			docHeight: docH,
 			viewportHeight,
 			lowestInkY: lowestInkY - guideStartY,
 			extraPages: ink?.pageCount ?? 1,
 		});
-		const pageH = pageGuideMetrics(settings.pageGuide)?.height ?? Math.max(760, viewportHeight);
-		this.pageCount = Math.round((docH + pad) / pageH);
+		this.pageCount = pageCount;
 		if (pad !== this.lastBottomPad) {
 			this.lastBottomPad = pad;
 			cd.classList?.add("pl-canvas-room");
@@ -139,6 +139,7 @@ export class PageGuidesController {
 				cd.style.paddingBottom = `${pad}px`;
 			}
 		}
+		return contentPages;
 	}
 
 	render(

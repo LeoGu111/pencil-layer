@@ -2,8 +2,8 @@ import { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InkView, type InkHost } from "../src/inkView";
-import { emptyInk } from "../src/model";
-import { PAGE_GUIDE_LABELS, buildPageGuideLayout, computeCanvasBottomPadding, nextPageGuide, pageGuideMetrics, pageGuidePrintConfig } from "../src/pageGuides";
+import { emptyInk, hashLine } from "../src/model";
+import { PAGE_GUIDE_LABELS, buildPageGuideLayout, computeCanvasLayout, nextPageGuide, pageGuideMetrics, pageGuidePrintConfig } from "../src/pageGuides";
 import { DEFAULT_SYNCED, defaultLocal } from "../src/settings";
 
 class MockElement extends EventTarget {
@@ -113,14 +113,14 @@ class MockElement extends EventTarget {
 	}
 }
 
-function setupEditorGuides(opts: { inlineTitleVisible: boolean; scrollerTopPadding?: number }) {
+function setupEditorGuides(opts: { inlineTitleVisible: boolean; scrollerTopPadding?: number; contentHeight?: number }) {
 	const scrollerTopPad = opts.scrollerTopPadding ?? 32;
 	const scrollerTop = 78;
 	const sizerTop = scrollerTop + scrollerTopPad;
 	const titleHeight = opts.inlineTitleVisible ? 31 : 0;
 	const titleMarginBottom = opts.inlineTitleVisible ? 12 : 0;
 	const docTop = sizerTop + titleHeight + titleMarginBottom;
-	const contentHeight = 2200;
+	const contentHeight = opts.contentHeight ?? 2200;
 
 	const scrollDOM = new MockElement("div");
 	scrollDOM.setRect({ left: 0, top: scrollerTop, width: 900, height: 800 });
@@ -233,7 +233,7 @@ afterEach(() => {
 
 describe("pageGuides", () => {
 	it("appends one sheet after a single finger swipes past the bottom of Test.md", () => {
-		const { editor, scrollDOM, note } = setupEditorGuides({ inlineTitleVisible: false });
+		const { ink, editor, scrollDOM, note } = setupEditorGuides({ inlineTitleVisible: false });
 		Object.assign(scrollDOM, { scrollHeight: 3200, scrollTop: 2400 });
 		const touch = (type: string, y: number) => {
 			const finger = { clientX: 120, clientY: y, identifier: 1 };
@@ -255,6 +255,41 @@ describe("pageGuides", () => {
 		touch("touchstart", 400);
 		touch("touchend", 300);
 		expect(note.pageCount).toBe(4); // 2200 px of existing text already spans three sheets
+		expect(ink.removeBlankPage()).toBe(true);
+		expect(note.pageCount).toBe(3);
+		expect(ink.removeBlankPage()).toBe(false);
+	});
+
+	it("removes one trailing blank at a time, keeping the first page", () => {
+		const { ink, guides, flushMeasure } = setupEditorGuides({ inlineTitleVisible: false, contentHeight: 72 });
+		const labels = () => guides.children.filter(child => child.classes.has("pl-guide-label")).length;
+		ink.addBlankPage();
+		ink.addBlankPage();
+		flushMeasure();
+		expect(labels()).toBe(3);
+		expect(ink.removeBlankPage()).toBe(true);
+		flushMeasure();
+		expect(labels()).toBe(2);
+		expect(ink.removeBlankPage()).toBe(true);
+		flushMeasure();
+		expect(labels()).toBe(1);
+		expect(ink.removeBlankPage()).toBe(false);
+	});
+
+	it("protects fresh strokes and text boxes crossing onto the last sheet, including the title offset", () => {
+		const { ink, note, svg } = setupEditorGuides({ inlineTitleVisible: true, contentHeight: 72 });
+		Object.assign(svg, { ownerDocument: activeDocument });
+		ink.addBlankPage();
+		const anchor = { line: 0, hash: hashLine("# Heading") };
+		const y = pageGuideMetrics("A4")!.height - 43;
+		note.strokes.push({ id: "cross", anchor, tool: "pen", size: 3, color: "ink", points: [[10, y - 10, 0.5], [10, y + 10, 0.5]] });
+		expect(ink.removeBlankPage()).toBe(false);
+		expect(note.strokes).toHaveLength(1);
+		note.strokes.pop();
+		note.textBoxes = [{ id: "box", anchor, x: 20, y: y - 10, value: "12 mA" }];
+		expect(ink.removeBlankPage()).toBe(false);
+		expect(note.textBoxes[0].value).toBe("12 mA");
+		expect(note.pageCount).toBe(2);
 	});
 
 	it("computes exact PDF-matching dimensions for A4 and A3 portrait/landscape", () => {
@@ -300,23 +335,25 @@ describe("pageGuides", () => {
 
 	it("provides ample scrollable bottom padding on empty notes and clamps labels inside narrow viewports", () => {
 		const a4 = pageGuideMetrics("A4")!;
-		const blankPad = computeCanvasBottomPadding({
+		const blank = computeCanvasLayout({
 			format: "A4",
 			docHeight: 24,
 			viewportHeight: 900,
 			lowestInkY: 0,
 			extraPages: 2,
 		});
-		expect(blankPad + 24).toBe(a4.height * 2);
+		expect(blank.pad + 24).toBe(a4.height * 2);
+		expect(blank.contentPages).toBe(1);
 
-		const inkPad = computeCanvasBottomPadding({
+		const ink = computeCanvasLayout({
 			format: "A4",
 			docHeight: 24,
 			viewportHeight: 900,
 			lowestInkY: a4.height * 2.5,
 			extraPages: 2,
 		});
-		expect(inkPad).toBeGreaterThan(blankPad);
+		expect(ink.pad).toBeGreaterThan(blank.pad);
+		expect(ink.contentPages).toBe(3);
 
 		// A3 on a narrow 600 px viewport still keeps page labels visible inside the viewport.
 		const a3Layout = buildPageGuideLayout("A3", 600, 1500, 600)!;

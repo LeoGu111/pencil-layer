@@ -195,7 +195,7 @@ Tap the active pen to find **Saved pens**. Tap a favorite to recall its width, c
 ### Page boundary guides, extra blank pages, and zoom
 
 - **Page boundary guides:** Dashed sheet edges and page-break lines (`A4`, `A4 ↔`, `A3`, `A3 ↔`, `Letter`, or `Off`; `A4` by default) match Obsidian's PDF export dimensions so diagrams stay inside printable pages. Switch via **⋯ → Page**, **Settings**, or the **Cycle page boundary guides** command.
-- **Extra blank pages:** You can draw freely below the last line of any note — the canvas expands automatically. Use **⋯ → Page → Add blank page space** or the **Add blank page space below note** command to append extra scrollable room at the bottom.
+- **Extra blank pages**. You can draw below the last line of any note. The canvas expands automatically. Use **⋯ → Page → Add blank page space** to append a sheet. To remove an empty sheet at the end, choose **⋯ → Page → Remove last blank page** in editing view with ink visible. Repeat for more blank sheets. The first sheet and sheets needed for text, drawings or text boxes stay in place.
 - **Zoom:** Pinch with two fingers (50%–300%), use Ctrl/Cmd+Wheel on desktop, or use the **⋯** zoom controls and **Zoom page in / out / Reset page zoom (100%)** commands. Text, ink, page guides, and rulers share a single zoom transform so alignment stays locked.
 
 ### Formulas (LaTeX)
@@ -281,6 +281,7 @@ All commands are in the command palette, and none has a default hotkey. You can 
 | Cycle page boundary guides (A4 / A3 / Off) | Cycle sheet boundary overlay format |
 | Toggle straight ruler (Lineal) | Show or hide the straight ruler |
 | Add blank page space below note | Append extra scrollable page space at the bottom |
+| Remove last blank page | Remove one empty sheet from the end of the note |
 | Zoom page in / Zoom page out / Reset page zoom (100%) | Adjust editor page zoom |
 | Open Gemini AI assistant | Open the Gemini assistant modal for the active note |
 | Open Gemini account sidebar (Google AI Pro) | Open the embedded Gemini sidebar pane (desktop) |

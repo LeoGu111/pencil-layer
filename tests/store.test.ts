@@ -121,6 +121,39 @@ describe("InkStore", () => {
 		expect((await new InkStore(fs, { timers }).load(NOTE)).pageCount).toBe(2);
 	});
 
+	it("removes the last extra sheet on disk, keeping any handwriting", async () => {
+		await store.load(NOTE);
+		store.setPageCount(NOTE, 2);
+		await store.flush(NOTE);
+		store.setPageCount(NOTE, 1);
+		await store.flush(NOTE);
+		expect(await fs.exists(SIDE)).toBe(false);
+
+		const stroke = mk();
+		store.addStroke(NOTE, stroke);
+		store.setPageCount(NOTE, 3);
+		await store.flush(NOTE);
+		store.setPageCount(NOTE, 2);
+		await store.flush(NOTE);
+		const reopened = await new InkStore(fs, { timers }).load(NOTE);
+		expect(reopened.pageCount).toBe(2);
+		expect(reopened.strokes.map(s => s.id)).toEqual([stroke.id]);
+	});
+
+	it("keeps a local page removal when another device only edits ink", async () => {
+		await store.load(NOTE);
+		store.setPageCount(NOTE, 2);
+		await store.flush(NOTE);
+		store.setPageCount(NOTE, 1);
+		const other = new InkStore(fs, { timers });
+		await other.load(NOTE);
+		other.addStroke(NOTE, mk());
+		await other.flush(NOTE);
+		await store.flush(NOTE);
+		expect(onDisk()?.strokes).toHaveLength(1);
+		expect(onDisk()?.pageCount).toBeUndefined();
+	});
+
 	it("computes sidecar paths", () => {
 		expect(sidecarPath(NOTE)).toBe(SIDE);
 		expect(store.sidecarPath("a.md")).toBe(".pencil/a.md.json");

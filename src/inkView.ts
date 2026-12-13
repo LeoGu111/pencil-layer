@@ -1216,6 +1216,19 @@ export class InkView implements PluginValue {
 		this.scheduleRender();
 	}
 
+	/** Only shrink the explicit page minimum. Never move or delete note content. */
+	removeBlankPage(): boolean {
+		if (!this.noteEnabled || !this.path || !this.store.isLoaded(this.path)) return false;
+		const count = this.store.get(this.path)?.pageCount ?? 1;
+		if (count <= 1) return false;
+		// A stroke or text box may have changed since the last scheduled render.
+		const contentPages = this.syncCanvasRoom(this.readGeometry(this.view).guideStartY);
+		if (contentPages === undefined || count <= contentPages) return false;
+		this.store.setPageCount(this.path, count - 1);
+		this.scheduleRender();
+		return true;
+	}
+
 	/** Unzoomed source line positions measured from the first sheet, including the inline title. */
 	printSheets(path: string, lines: readonly string[]): EditorSheets | undefined {
 		const { view, geo } = this;
@@ -1236,9 +1249,9 @@ export class InkView implements PluginValue {
 	}
 
 	/** Ensure `.cm-content` has scrollable bottom room when ink is visible. */
-	private syncCanvasRoom(guideStartY: number): void {
+	private syncCanvasRoom(guideStartY: number): number | undefined {
 		const ink = this.path ? this.store.get(this.path) : undefined;
-		this.pageGuides.syncCanvasRoom(
+		return this.pageGuides.syncCanvasRoom(
 			ink,
 			this.host.getSettings(),
 			!!this.path,

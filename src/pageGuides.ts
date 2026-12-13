@@ -111,21 +111,21 @@ export function nextPageGuide(current: PageGuideFormat): PageGuideFormat {
 }
 
 /**
- * Compute required bottom padding (px) for `.cm-content` so even completely blank notes can be
- * scrolled comfortably across pages and below existing ink.
+ * Separate the sheets needed for content from any extra room requested by the user.
  */
-export function computeCanvasBottomPadding(opts: {
+export function computeCanvasLayout(opts: {
 	format: PageGuideFormat;
 	docHeight: number;
 	viewportHeight: number;
 	lowestInkY: number;
 	extraPages: number;
-}): number {
+}): { contentPages: number; pageCount: number; pad: number } {
 	const metrics = pageGuideMetrics(opts.format);
 	const pageH = metrics ? metrics.height : Math.max(760, Math.round(opts.viewportHeight || 900));
 	const docH = Math.max(0, opts.docHeight);
-	const pages = Math.max(1, opts.extraPages, Math.ceil(Math.max(docH, opts.lowestInkY) / pageH));
-	return Math.max(0, Math.ceil(pages * pageH - docH));
+	const contentPages = Math.max(1, Math.ceil(Math.max(docH, opts.lowestInkY) / pageH));
+	const pageCount = Math.max(contentPages, opts.extraPages);
+	return { contentPages, pageCount, pad: Math.max(0, Math.ceil(pageCount * pageH - docH)) };
 }
 
 /** Compute complete sheet frame & dashed break coordinates for the editor overlay dimensions. */

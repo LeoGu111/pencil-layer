@@ -485,8 +485,9 @@ export class InkStore {
 
 	setPageCount(path: string, count: number): void {
 		const e = this.entries.get(path);
-		if (!e || !Number.isSafeInteger(count) || count <= (e.ink.pageCount ?? 1)) return;
-		e.ink.pageCount = count;
+		if (!e || !Number.isSafeInteger(count) || count < 1 || count === (e.ink.pageCount ?? 1)) return;
+		if (count === 1) delete e.ink.pageCount;
+		else e.ink.pageCount = count;
 		this.changed(path, e, { type: "meta" });
 	}
 
@@ -734,7 +735,10 @@ export class InkStore {
 		e.ink.textBoxes = boxes;
 		const localPages = e.ink.pageCount ?? 1;
 		const remotePages = remote.pageCount ?? 1;
-		const pages = localPages === (baseInk?.pageCount ?? 1) ? remotePages : Math.max(localPages, remotePages);
+		const basePages = baseInk?.pageCount ?? 1;
+		// Prefer the larger count only when both devices changed the page count.
+		const pages = localPages === basePages ? remotePages
+			: remotePages === basePages ? localPages : Math.max(localPages, remotePages);
 		if (pages > 1) e.ink.pageCount = pages;
 		else delete e.ink.pageCount;
 		const base = baseInk?.strokes ?? [];

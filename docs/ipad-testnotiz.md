@@ -16,6 +16,10 @@ Schreibe mit dem Apple Pencil „i, ü, 3.14“ und ein kurzes Minuszeichen. Pro
 
 Wähle **⋯ → Page → A4** und scrolle mit einem Finger bis zum unteren Rand des letzten Blatts. Hebe den Finger an und wische dort noch einmal nach oben. Unter dem bisherigen Blatt soll genau ein neues A4-Blatt erscheinen. Zeichne auf diesem Blatt mit dem Pencil, scrolle sofort mit einem Finger weiter und öffne die Notiz erneut. Prüfe Seitenzahl und Position der Zeichnung.
 
+## Leere Blätter entfernen
+
+Erstelle eine kurze Notiz mit dem Wort „Rechnung“. Hänge über **⋯ → Page → Add blank page space** zwei Blätter an. Zeichne auf Blatt zwei und scrolle direkt danach mit dem Finger zu Blatt drei. Wähle **⋯ → Page → Remove last blank page**. Nur Blatt drei soll verschwinden. Wiederhole die Aktion. Blatt zwei soll mit der Zeichnung erhalten bleiben. Öffne die Notiz erneut und vergleiche die Zeichnung in Editor, Lesemodus und PDF. Die PDF soll genau zwei Seiten haben.
+
 ## Rechnung
 
 Schreibe mit dem Apple Pencil die Nebenrechnung unter diesen Absatz und zeichne einen Pfeil auf **Ergebnis**. Scrolle unmittelbar danach mit einem Finger und schreibe an der neuen Position weiter. Prüfe, ob der Finger scrollt, der Stift weiterzeichnet und der Textcursor an seiner Position bleibt.

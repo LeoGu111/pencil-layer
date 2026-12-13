@@ -66,6 +66,7 @@ export interface ToolbarHost {
 	exportPdf(view: MarkdownView, choice: ExportChoice): void;
 	/** Add extra blank scrollable page space to the current note editor. */
 	addBlankPage(view: MarkdownView): void;
+	removeBlankPage(view: MarkdownView): void;
 	/** Page zoom controls. */
 	getZoom(view: MarkdownView): number;
 	zoomIn(view: MarkdownView): void;
@@ -1255,6 +1256,7 @@ export class InkToolbar {
 			label: PAPER_TEMPLATE_LABELS[tpl], active: s.paperTemplate === tpl, run: () => set({ paperTemplate: tpl }),
 		})), "Paper");
 		this.menuItem(el, "file-plus-2", "Add blank page space", false, () => this.host.addBlankPage(this.view));
+		this.menuItem(el, "file-minus-2", "Remove last blank page", false, () => this.host.removeBlankPage(this.view));
 		this.menuItem(el, "unfold-vertical", "Adjust vertical space", s.verticalSpace, () => set({ verticalSpace: !s.verticalSpace }));
 	}
 
