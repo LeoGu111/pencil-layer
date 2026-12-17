@@ -41,6 +41,13 @@ function checkPdf(file, count, greenY, expectDots) {
 	const sheet = String(Math.min(2, count));
 	if (expectDots && count > 1) renderSheet(file, "1", true);
 	const { width, pixels } = renderSheet(file, sheet, expectDots);
+	if (file.endsWith("-single.pdf")) {
+		let filled = 0;
+		for (let i = 0; i < pixels.length; i += 3) {
+			if (pixels[i] > 245 && pixels[i + 1] < 10 && Math.abs(pixels[i + 2] - 153) < 10) filled++;
+		}
+		assert.ok(filled > 500, "Missing freehand fill in " + file);
+	}
 	const rows = [];
 	const cols = [];
 	for (let i = 0; i < pixels.length; i += 3) {

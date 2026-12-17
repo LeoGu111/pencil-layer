@@ -195,6 +195,7 @@ export function copyInkData(
 			points: s.points.map((p): Point => [p[0], p[1], p[2]]),
 			...(s.shape !== undefined ? { shape: s.shape } : {}),
 			...(s.fill ? { fill: s.fill } : {}),
+			...(s.fillColor ? { fillColor: s.fillColor } : {}),
 		};
 		const sp = s.space !== undefined ? spaceMap.get(s.space) : undefined;
 		if (sp) {

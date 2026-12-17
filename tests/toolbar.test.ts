@@ -556,6 +556,17 @@ describe("InkToolbar UX (issue #13)", () => {
 		expect(option("Light").getAttribute("aria-checked")).toBe("true");
 		clickEl(option("Solid"));
 		expect(h.getSettings().shapeFill).toBe("solid");
+		const swatch = (name: string) => h.popover()!.findAll(b => b.getAttribute("aria-label") === name)[0];
+		clickEl(swatch("Blue"));
+		expect(h.getSettings()).toMatchObject({ penColor: "ink", shapeFill: "solid", shapeFillColor: "#03468F" });
+		clickEl(option("Freehand"));
+		clickEl(swatch("Use pen color"));
+		expect(h.getSettings()).toMatchObject({ penShape: "freehand", shapeFillColor: null });
+		clickEl(option("None"));
+		clickEl(swatch("Red"));
+		expect(h.getSettings()).toMatchObject({ shapeFill: "light", shapeFillColor: "#FF0000" });
+		clickEl(h.visibleButtons().find(b => b.dataset.tool === "pen")!);
+		expect(h.getSettings()).toMatchObject({ shapeFill: "none", shapeFillColor: "#FF0000" });
 	});
 
 	it("moves the same palette and secondary controls into menus in narrow leaves", () => {

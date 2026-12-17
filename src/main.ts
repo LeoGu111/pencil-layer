@@ -15,6 +15,8 @@ import {
 	TFolder,
 	Vault,
 	normalizePath,
+	setIcon,
+	setTooltip,
 } from "obsidian";
 import { InkStore } from "./store";
 import { InkPagesApi, createApi } from "./api";
@@ -86,6 +88,7 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 	private readonly toolbars = new Map<MarkdownView, InkToolbar>();
 	/** [Stage H] The file each Markdown view showed last (a rename keeps the TFile: not a switch). */
 	private readonly shownFiles = new WeakMap<MarkdownView, TFile>();
+	private readonly noteActions = new Map<MarkdownView, HTMLElement>();
 	private readonly disabledNotes = new WeakSet<TFile>();
 	/** newPath → number of in-flight store renames targeting it. */
 	private readonly renaming = new Map<string, number>();
@@ -130,7 +133,8 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 			if (!(file instanceof TFile) || file.extension !== "md") return;
 			const enabled = this.isNoteEnabled(file.path);
 			menu.addItem((item) => item
-				.setTitle(enabled ? "Disable Ink Pages for this note" : "Enable Ink Pages for this note")
+				.setTitle("Ink Pages")
+				.setChecked(enabled)
 				.setIcon("pencil-line")
 				.onClick(() => void this.toggleNoteInk(file)));
 		}));
@@ -203,6 +207,8 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 	onunload(): void {
 		for (const t of this.toolbars.values()) t.destroy();
 		this.toolbars.clear();
+		for (const action of this.noteActions.values()) action.remove();
+		this.noteActions.clear();
 		void this.store?.flushAll();
 	}
 
@@ -338,7 +344,8 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 	private async toggleNoteInk(file: TFile): Promise<void> {
 		try {
 			await this.app.fileManager.processFrontMatter(file, (properties: Record<string, unknown>) => {
-				properties[NOTE_ENABLED_PROPERTY] = properties[NOTE_ENABLED_PROPERTY] === false;
+				if (properties[NOTE_ENABLED_PROPERTY] === false) delete properties[NOTE_ENABLED_PROPERTY];
+				else properties[NOTE_ENABLED_PROPERTY] = false;
 			});
 		} catch (err) {
 			console.error("[ink-pages] could not change note properties", err);
@@ -547,7 +554,25 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 	// Toolbar / actions
 	// -------------------------------------------------------------------------------------------
 
+	/** This action stays available even when the note has no drawing toolbar. */
+	private syncNoteAction(view: MarkdownView, enabled: boolean): void {
+		let action = this.noteActions.get(view);
+		if (!action?.isConnected) {
+			action?.remove();
+			action = view.addAction("pencil-line", "Ink Pages", () => {
+				if (view.file) void this.toggleNoteInk(view.file);
+			});
+			action.classList.add("pl-note-toggle");
+			this.noteActions.set(view, action);
+		}
+		if (action.getAttribute("aria-pressed") === String(enabled)) return;
+		action.setAttribute("aria-pressed", String(enabled));
+		setIcon(action, enabled ? "pencil-line" : "pencil-off");
+		setTooltip(action, enabled ? "Turn off Ink Pages for this note" : "Turn on Ink Pages for this note");
+	}
+
 	private syncToolbars(): void {
+		const notes = new Set<MarkdownView>();
 		const live = new Set<MarkdownView>();
 		for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
 			const view = leaf.view;
@@ -558,7 +583,10 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 			if (file) {
 				if (shown && shown !== file && this.deskSelecting) this.setDeskSelect(false);
 				this.shownFiles.set(view, file);
-				if (!this.isNoteEnabled(file.path)) {
+				const enabled = this.isNoteEnabled(file.path);
+				notes.add(view);
+				this.syncNoteAction(view, enabled);
+				if (!enabled) {
 					this.disabledNotes.add(file);
 					continue;
 				}
@@ -571,6 +599,12 @@ export default class InkPagesPlugin extends Plugin implements InkHost, ToolbarHo
 			}
 			existing?.destroy();
 			this.toolbars.set(view, new InkToolbar(view, this));
+		}
+		for (const [view, action] of this.noteActions) {
+			if (!notes.has(view)) {
+				action.remove();
+				this.noteActions.delete(view);
+			}
 		}
 		for (const [view, t] of this.toolbars) {
 			if (!live.has(view)) {

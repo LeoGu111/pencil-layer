@@ -300,6 +300,24 @@ describe("shape metadata", () => {
 		expect(parseInkFile(serializeInkFile(ink)).strokes.map(s => s.fill)).toEqual(["light", "solid", undefined, undefined]);
 	});
 
+	it("preserves independent fills on closed loops and falls back safely for old or invalid colors", () => {
+		const points = [[0, 0, 0.5], [30, 2, 0.4], [12, 42, 0.8], [0, 0, 0.5]];
+		const strokes = [
+			{ ...base, fill: "solid", fillColor: "#2455FF", points },
+			{ ...base, id: "open", fill: "light", fillColor: "#2455FF" },
+			{ ...base, id: "legacy", shape: "circle", fill: "light" },
+			{ ...base, id: "bad", shape: "circle", fill: "light", fillColor: "url(#other)" },
+		];
+		const ink = parseInkFile(JSON.stringify({ version: 1, contentWidth: 700, strokes }));
+		const [loop, open, old, bad] = parseInkFile(serializeInkFile(ink)).strokes;
+		expect(loop).toMatchObject({ fill: "solid", fillColor: "#2455FF", color: "ink" });
+		expect(open.fill).toBeUndefined();
+		expect(open.fillColor).toBeUndefined();
+		expect(old.fill).toBe("light");
+		expect(old.fillColor).toBeUndefined();
+		expect(bad.fillColor).toBeUndefined();
+	});
+
 	it("round-trips a valid shape kind", () => {
 		const ink = parseInkFile(JSON.stringify({ version: 1, contentWidth: 700, strokes: [{ ...base, shape: "rectangle" }] }));
 		expect(ink.strokes[0].shape).toBe("rectangle");

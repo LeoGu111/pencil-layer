@@ -28,9 +28,9 @@ describe("makeClip", () => {
 	});
 
 	it("preserves fill when pasting a shape", () => {
-		const triangle = s([[0, 0, 0.5], [10, 0, 0.5], [5, 10, 0.5], [0, 0, 0.5]], { shape: "triangle", fill: "light" });
+		const triangle = s([[0, 0, 0.5], [10, 0, 0.5], [5, 10, 0.5], [0, 0, 0.5]], { shape: "triangle", fill: "light", fillColor: "#0000FF" });
 		const clip = makeClip([{ stroke: triangle, top: 20 }])!;
-		expect(placeClip(clip, [40, 60])[0].stroke).toMatchObject({ shape: "triangle", fill: "light" });
+		expect(placeClip(clip, [40, 60])[0].stroke).toMatchObject({ shape: "triangle", fill: "light", fillColor: "#0000FF" });
 	});
 
 	it("does not alias the source points", () => {

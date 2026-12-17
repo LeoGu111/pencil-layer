@@ -47,6 +47,11 @@ body.theme-dark {
 	box-shadow: var(--pl-shadow-md);
 }
 
+.view-header .pl-note-toggle[aria-pressed="true"] {
+	color: var(--interactive-accent);
+	background-color: var(--background-modifier-hover);
+}
+
 /* ---------- Ink overlay ---------- */
 
 /* Room to draw past the end of the note — applied dynamically only when ink is visible. */
@@ -62,6 +67,11 @@ body.theme-dark {
 	top: 0;
 	pointer-events: none;
 	visibility: hidden;
+}
+
+/* A zero-width element does not extend the scroller on the last sheet. */
+.pl-keyboard-spacer {
+	width: 1px;
 }
 
 /* Zoom and transient feedback */
@@ -1184,7 +1194,7 @@ body.theme-dark {
 	content: "";
 	width: 14px;
 	height: 14px;
-	border: 2px solid var(--pl-fill-color);
+	border: 2px solid var(--pl-outline-color);
 	border-radius: 4px;
 	margin-inline-end: 6px;
 }

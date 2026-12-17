@@ -465,6 +465,51 @@ async function run(): Promise<void> {
 }
 
 /** Open index.html?pages for the editor → reading → PDF regression check. */
+/** Simulate a docked keyboard at the scroll limit of the last sheet. */
+async function checkTextInput(): Promise<void> {
+	const sd = view.scrollDOM;
+	const viewport = window.visualViewport!;
+	settings.paperInput = "text";
+	inkView!.refresh();
+	await frames(6);
+	sd.scrollTop = sd.scrollHeight;
+	await frames();
+	const pane = sd.getBoundingClientRect();
+	const tap = { clientX: view.contentDOM.getBoundingClientRect().left + 60, clientY: pane.bottom - 90, bubbles: true, cancelable: true };
+	for (const type of ["pointerdown", "pointerup"]) {
+		view.contentDOM.dispatchEvent(new PointerEvent(type, { ...tap, pointerType: "touch", isPrimary: true, pointerId: 99 }));
+	}
+	view.contentDOM.dispatchEvent(new MouseEvent("click", tap));
+	const field = sd.querySelector<HTMLTextAreaElement>(".pl-box-editor textarea");
+	if (!field || field !== document.activeElement) throw Error("Text box did not receive focus");
+	const handle = sd.querySelector(".pl-box-editor button")!;
+	let leaked = false;
+	const drawer = () => { leaked = true; };
+	for (const type of ["touchstart", "touchmove", "touchend"]) {
+		document.addEventListener(type, drawer);
+		const finger = new Touch({ identifier: 5, target: handle });
+		handle.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true,
+			touches: type === "touchend" ? [] : [finger], changedTouches: [finger] }));
+		document.removeEventListener(type, drawer);
+	}
+	if (leaked) throw Error("Text handle touch reached the drawer");
+	if (!sd.scrollTop) throw Error("Expected the last sheet to be scrolled");
+	const y = field.parentElement!.getAttribute("y");
+	Object.defineProperty(viewport, "height", { configurable: true, value: pane.bottom - 330 });
+	viewport.dispatchEvent(new Event("resize"));
+	await frames();
+	const rect = field.getBoundingClientRect();
+	if (rect.top < pane.top || rect.bottom > viewport.height || field.parentElement!.getAttribute("y") !== y) {
+		throw Error("Keyboard covers text or moved the saved position");
+	}
+	field.blur();
+	Reflect.deleteProperty(viewport, "height");
+	settings.paperInput = "ink";
+	inkView!.refresh();
+	sd.scrollTop = 0;
+	await frames();
+}
+
 async function runPages(): Promise<void> {
 	await sleep(300);
 	const path = "Test.md";
@@ -480,8 +525,16 @@ async function runPages(): Promise<void> {
 	add({ id: "cross", anchor, tool: "pen", size: 4, color: "#cc0000", points: [[90, 80, 0.5], [90, y + (single ? 25 : 150), 0.5]] });
 	if (!inkOnly) add({ id: "mark", anchor, tool: "highlighter", size: 12, color: "#FFF01F", points: [],
 		text: { ch: 0, endLine: lastLine, endCh: 8 } });
+	if (single) await checkTextInput();
 	const r = view.contentDOM.getBoundingClientRect();
-	await pen([[r.left + 120, r.top + 55], [r.left + 140, r.top + 70], [r.left + 180, r.top + 43]]);
+	if (single) {
+		settings.shapeFill = "solid";
+		settings.shapeFillColor = "#FF0099";
+		await pen([[r.left + 120, r.top + 100], [r.left + 180, r.top + 85], [r.left + 210, r.top + 160],
+			[r.left + 125, r.top + 175], [r.left + 120, r.top + 100]]);
+	} else {
+		await pen([[r.left + 120, r.top + 55], [r.left + 140, r.top + 70], [r.left + 180, r.top + 43]]);
+	}
 	const finger = new Touch({ identifier: 1, target: view.contentDOM, clientX: 120, clientY: 210 });
 	const free = ["touchstart", "touchmove", "touchend"].every(type =>
 		view.contentDOM.dispatchEvent(new TouchEvent(type, {
@@ -557,10 +610,12 @@ async function runPages(): Promise<void> {
 	// The fallback keeps the complete original SVG clipped on page one.
 	const expectedPaths = single ? 3 : params.has("noeditor") ? 5 : 4;
 	const readingY = pane.querySelector(".pl-paper-text")!.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-	const ok = free && view.scrollDOM.scrollTop > 0 && counts.join() === `3,3,${expectedPaths}`
+	const colored = !single || [view.dom, pane, paper].every(root =>
+		Array.from(root.querySelectorAll(".pl-pen path")).some(p => getComputedStyle(p).fill === "rgb(255, 0, 153)"));
+	const ok = colored && free && view.scrollDOM.scrollTop > 0 && counts.join() === `3,3,${expectedPaths}`
 		&& Math.abs(readingY - y) < 1 && marks.every(n => n === sections.length)
 		&& view.dom.querySelectorAll(".pl-guide-label").length === sheets && layoutOk;
-	say([ok ? "PASS" : "FAIL", "finger", free, "scroll", view.scrollDOM.scrollTop, "paths", counts, "highlights", marks, "cut", cut].join(" "));
+	say([ok ? "PASS" : "FAIL", "fill", colored, "finger", free, "scroll", view.scrollDOM.scrollTop, "paths", counts, "highlights", marks, "cut", cut].join(" "));
 }
 
 (checkPages ? runPages() : run()).catch((e) => say("ERROR " + (e?.stack ?? e)));

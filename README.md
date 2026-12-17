@@ -98,7 +98,7 @@ Install the plugin on each device (or let Obsidian Sync sync your plugins: **Set
 
 On a computer without a pen, click the **Pen** button to draw with the mouse. Otherwise the mouse reads and selects ink (see [Desktop](#desktop-mouse-select-tool-and-keyboard-shortcuts)).
 
-Use **Disable Ink Pages for this note** in the note's **⋯** menu to edit it with the regular Obsidian editor. Use **Enable Ink Pages for this note** to bring back the saved ink and text boxes. The command palette also offers **Ink Pages: Enable or disable for this note**. The choice is saved in the note's `ink-pages` property.
+Tap the pencil in the note header to switch Ink Pages on or off for that note. A crossed-out pencil means it is off. You can also toggle **Ink Pages** in the note’s **⋯** menu. Disabling adds `ink-pages: false` to the note properties. Enabling removes that override and brings back your saved ink and text boxes.
 
 ## Guide
 
@@ -173,7 +173,7 @@ Draw a shape and **keep the pen still** at the end (0.5 s by default). The strok
 
 #### Geometry button
 
-Use **Shapes** to select Freehand, Line, Arrow, Rectangle, Ellipse, Triangle or Circle. For a rectangle, ellipse, triangle or circle, choose **Fill · pen color** in the same menu. **None** draws the outline, **Light** fills it at 25% opacity, and **Solid** uses the full pen color. Drag on the page to draw. The choice is saved on this device for future closed shapes drawn with **Shapes**. Tap **Pen** to return to freehand writing.
+In **Shapes**, choose **Fill** → **Light** (25%) or **Solid**, then pick a **Fill color** or a custom color. The first swatch follows the outline color. Choosing a color while **None** is active turns on **Light**. Rectangles, ellipses, triangles and circles can be filled. In **Freehand**, finish a single stroke near its starting point to fill the loop. Lines, arrows and open curves stay unfilled. Tap **Pen** to return to writing without fills. The next time you enable a fill, the toolbar remembers your color on this device.
 
 #### Ruler, set square, and compass
 

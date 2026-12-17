@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Platform, TFile, type App, type PluginManifest, normalizePath } from "obsidian";
+import { MarkdownView, Platform, TFile, type App, type PluginManifest, normalizePath } from "obsidian";
 import InkPagesPlugin, { InkPagesSettingTab } from "../src/main";
 import { serializeInkFile, type Stroke } from "../src/model";
 import { DEFAULT_MATH_AUTO_DELAY_MS, MATH_AUTO_DELAY_MAX, MATH_AUTO_DELAY_MIN, SETTINGS_VERSION } from "../src/settings";
@@ -185,6 +185,35 @@ describe("InkPagesPlugin settings lifecycle", () => {
 		expect(desktop.plugin.settings.doubleTapEraser).toBe(false);
 	});
 
+	it("keeps one header switch for a disabled note and follows the file shown in its tab", async () => {
+		const h = createHarness();
+		const a = mockTFile("Notes/A.md");
+		const b = mockTFile("Notes/B.md");
+		const attributes = new Map<string, string>();
+		const button = { isConnected: true, classList: { add: vi.fn() }, remove: vi.fn(),
+			getAttribute: (key: string) => attributes.get(key),
+			setAttribute: (key: string, value: string) => attributes.set(key, value) };
+		const addAction = vi.fn((_icon: string, _title: string, _run: () => void) => button);
+		const view = Object.assign(Object.create(MarkdownView.prototype) as MarkdownView, { file: a, addAction });
+		const processFrontMatter = vi.fn(async () => {});
+		Object.assign(h.app.fileManager, { processFrontMatter });
+		vi.spyOn(h.app.metadataCache, "getCache").mockReturnValue({ frontmatter: { "ink-pages": false } });
+		vi.spyOn(h.app.workspace, "getLeavesOfType").mockReturnValue([{ view } as never]);
+		await h.plugin.onload();
+		h.plugin["syncToolbars"]();
+		expect(attributes.get("aria-pressed")).toBe("false");
+		expect(h.plugin["toolbars"].size).toBe(0);
+		view.file = b;
+		h.plugin["syncToolbars"]();
+		h.plugin["syncNoteAction"](view, true);
+		expect(attributes.get("aria-pressed")).toBe("true");
+		expect(addAction).toHaveBeenCalledOnce();
+		addAction.mock.calls[0][2]();
+		expect(processFrontMatter).toHaveBeenCalledWith(b, expect.any(Function));
+		h.plugin.onunload();
+		expect(button.remove).toHaveBeenCalledOnce();
+	});
+
 	it("toggles the note property through the command without changing another note", async () => {
 		const h = createHarness();
 		const file = Object.assign(new TFile(), { path: "Notes/A.md", extension: "md" });
@@ -206,6 +235,7 @@ describe("InkPagesPlugin settings lifecycle", () => {
 		expect(h.plugin.isNoteEnabled("Notes/B.md")).toBe(true);
 		expect(command?.checkCallback?.(false)).toBe(true);
 		expect(h.plugin.isNoteEnabled(file.path)).toBe(true);
+		expect(properties).toEqual({ title: "Test note" });
 	});
 
 	it("preserves explicit false values when migrating from legacy pencil-layer/data.json on iOS", async () => {

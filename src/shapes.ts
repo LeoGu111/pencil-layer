@@ -27,7 +27,28 @@
  *     stroke stays as drawn. (Arrows are actually tried first, before the closure test.)
  */
 
+import type { Point } from "./model";
+
 export type XY = [number, number];
+
+/** Close a small landing gap without fitting a geometric shape. Ignore taps and retraced lines. */
+export function closedFreehand(points: readonly Point[]): Point[] | null {
+	if (points.length < 4) return null;
+	const [x, y] = points[0];
+	const last = points[points.length - 1];
+	const gap = Math.hypot(last[0] - x, last[1] - y);
+	if (gap > 16) return null;
+	let extent = 0;
+	let twiceArea = 0;
+	for (let i = 1; i < points.length; i++) {
+		const [px, py] = points[i - 1];
+		const [qx, qy] = points[i];
+		extent = Math.max(extent, Math.hypot(qx - x, qy - y));
+		twiceArea += (px - x) * (qy - y) - (py - y) * (qx - x);
+	}
+	if (gap > Math.max(3, extent * 0.14) || Math.abs(twiceArea) < Math.max(96, extent * 3)) return null;
+	return gap ? [...points, points[0]] : points.slice();
+}
 
 /**
  * Default hold delay (ms) before a still pen snaps the stroke to a shape (GoodNotes "draw and hold").

@@ -238,6 +238,8 @@ export class InkToolbar {
 		this.el.addEventListener("mousedown", keepFocus);
 		// Pencil presses on our buttons: no Scribble / text interaction (buttons fire on pen pointerup).
 		blockStylusTouch(this.el);
+		// Native strip and popover scrolling stays inside the toolbar.
+		for (const type of DRAG_GUARDED) this.el.addEventListener(type, e => e.stopPropagation(), { passive: true });
 		// Split view can leave less space than the tools and favorites need.
 		this.el.addEventListener(
 			"touchmove",
@@ -441,7 +443,8 @@ export class InkToolbar {
 		this.el.toggleClass("is-vertical-space", s.verticalSpace);
 		this.rulerBtn.toggleClass("is-active", s.paperInput === "ink" && !s.verticalSpace && (s.ruler || s.setSquare || s.compass));
 		this.rulerBtn.toggleClass("is-open", !this.compact && this.popoverKind === "ruler");
-		const shaping = s.paperInput === "ink" && s.tool === "pen" && s.penShape !== "freehand" && !s.verticalSpace;
+		const shaping = s.paperInput === "ink" && s.tool === "pen" && !s.mathMode && !s.verticalSpace &&
+			(s.penShape !== "freehand" || s.shapeFill !== "none");
 		this.geometryBtn.toggleClass("is-active", shaping);
 		this.mathBtn.toggleClass("is-active", s.paperInput === "ink" && !s.verticalSpace && s.mathMode);
 		this.mathBtn.setAttribute("aria-pressed", String(this.mathBtn.hasClass("is-active")));
@@ -1418,7 +1421,7 @@ export class InkToolbar {
 							label,
 							active: s.paperInput === "ink" && !s.verticalSpace && s.tool === "pen" && s.penShape === shape,
 							run: () => {
-								if (shape === "freehand" || shape === "line" || shape === "arrow") this.closePopover();
+								if (shape === "line" || shape === "arrow") this.closePopover();
 								set({
 									tool: "pen",
 									inkVisible: true,
@@ -1434,13 +1437,25 @@ export class InkToolbar {
 					);
 				}
 				const fill = el.createDiv({ cls: "pl-shape-fill" });
-				fill.style.setProperty("--pl-fill-color", cssColor(s.penColor, "pen"));
+				fill.style.setProperty("--pl-outline-color", cssColor(s.penColor, "pen"));
+				fill.style.setProperty("--pl-fill-color", s.shapeFillColor ?? cssColor(s.penColor, "pen"));
 				this.segmented(fill, (["none", "light", "solid"] as const).map(value => ({
 					label: { none: "None", light: "Light", solid: "Solid" }[value],
 					active: s.shapeFill === value,
 					run: () => set({ shapeFill: value }),
-				})), "Fill · pen color");
-				el.createDiv({ cls: "pl-pop-hint", text: "Choose a closed shape and drag on the page. Lines and arrows stay unfilled." });
+				})), "Fill");
+				const choose = (color: string) => {
+					const shapeFillColor = color === "ink" ? null : color;
+					fill.style.setProperty("--pl-fill-color", shapeFillColor ?? cssColor(s.penColor, "pen"));
+					set({ shapeFillColor, shapeFill: s.shapeFill === "none" ? "light" : s.shapeFill });
+				};
+				this.subtitle(el, "Fill color");
+				this.renderColorGrid(el, [
+					{ value: "ink", label: "Use pen color" },
+					...EXTENDED_PEN_COLORS.slice(1, 12),
+				], s.shapeFillColor ?? "ink", "pen", choose, s.penColor);
+				this.renderCustomColorInput(el, s.shapeFillColor ?? s.penColor, "pen", choose);
+				el.createDiv({ cls: "pl-pop-hint", text: "The first swatch follows the pen. For a freehand fill, finish where you started." });
 				break;
 			}
 			case "pen":
@@ -1762,13 +1777,19 @@ export class InkToolbar {
 		current: string,
 		tool: "pen" | "highlighter",
 		select: (c: string) => void,
+		outline?: string,
 	): void {
 		const grid = parent.createDiv({ cls: "pl-color-grid" });
 		for (const c of colors) {
 			const b = this.button(grid, null, c.label, () => select(c.value));
 			b.addClass("pl-color");
 			b.toggleClass("is-active", c.value.toLowerCase() === current.toLowerCase());
-			b.createSpan({ cls: "pl-color-dot" }).style.background = cssColor(c.value, tool);
+			if (outline && c.value === "ink") {
+				setIcon(b, "pen-line");
+				b.style.color = cssColor(outline, "pen");
+			} else {
+				b.createSpan({ cls: "pl-color-dot" }).style.background = cssColor(c.value, tool);
+			}
 		}
 	}
 
@@ -1805,7 +1826,10 @@ export class InkToolbar {
 			input.addEventListener("focus", onFocus);
 			input.addEventListener("blur", onBlur);
 			input.addEventListener("input", onPick);
-			input.addEventListener("change", onPick);
+			input.addEventListener("change", () => {
+				this.colorInputFocused = false;
+				onPick();
+			});
 			wrap.appendChild(input);
 		}
 	}
@@ -1917,14 +1941,12 @@ export class InkToolbar {
 	private toolButton(parent: HTMLElement, tool: ActiveTool): void {
 		const b = this.button(parent, TOOL_ICONS[tool], TOOL_LABELS[tool], () => {
 			const s = this.host.getSettings();
-			if (s.verticalSpace || s.paperInput !== "ink") {
+			if (s.verticalSpace || s.paperInput !== "ink" || (tool === "pen" && (s.mathMode || s.penShape !== "freehand" || s.shapeFill !== "none"))) {
 				this.closePopover();
-				this.host.updateSettings({ tool, paperInput: "ink", verticalSpace: false, mathMode: false, penShape: "freehand" });
-				return;
-			}
-			if (tool === "pen" && s.tool === "pen" && (s.mathMode || s.penShape !== "freehand")) {
-				this.closePopover();
-				this.host.updateSettings({ tool: "pen", mathMode: false, penShape: "freehand" });
+				this.host.updateSettings({
+					tool, paperInput: "ink", verticalSpace: false, mathMode: false, penShape: "freehand",
+					...(tool === "pen" ? { shapeFill: "none" } : {}),
+				});
 				return;
 			}
 			const r = toolTap(s.tool, tool);

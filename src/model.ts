@@ -112,6 +112,7 @@ export interface Stroke {
 	/** Set when the stroke was snapped to a clean shape (draw-and-hold). Absent for freehand ink. */
 	shape?: ShapeKind;
 	fill?: ShapeFill;
+	fillColor?: string;
 	/**
 	 * Stage C text highlight (highlighters only): the stroke is drawn as rounded rects over this
 	 * text range instead of its `points` (which keep the originally drawn freehand path, as a
@@ -443,7 +444,14 @@ export function parseStroke(raw: unknown): Stroke | null {
 	// Pre-M2 strokes (and unknown styles from newer versions) render as ballpoint.
 	if (tool === "pen") stroke.style = PEN_STYLES.includes(r.style as PenStyle) ? (r.style as PenStyle) : "ball";
 	if (SHAPE_KINDS.includes(r.shape as ShapeKind)) stroke.shape = r.shape as ShapeKind;
-	if (stroke.tool === "pen" && canFillShape(stroke.shape) && (r.fill === "light" || r.fill === "solid")) stroke.fill = r.fill;
+	if (tool === "pen" && (r.fill === "light" || r.fill === "solid")) {
+		const last = points[points.length - 1];
+		const loop = !r.shape && points.length >= 4 && points[0][0] === last[0] && points[0][1] === last[1];
+		if (canFillShape(stroke.shape) || loop) {
+			stroke.fill = r.fill;
+			if (typeof r.fillColor === "string" && /^#[0-9a-f]{6}$/i.test(r.fillColor)) stroke.fillColor = r.fillColor;
+		}
+	}
 	const tilts = !stroke.shape ? decodeChannel(r.t, points.length, 0) : null;
 	if (tilts) stroke.tilts = tilts;
 	if (tool === "highlighter") {
@@ -601,6 +609,7 @@ export interface DiskStroke {
 	t?: number[];
 	shape?: ShapeKind;
 	fill?: ShapeFill;
+	fillColor?: string;
 	/** Stage C text highlight anchor (highlighters only). */
 	text?: TextAnchor;
 	/** Stage H character anchor (never together with `text`). */
@@ -704,6 +713,7 @@ export function serializeStroke(s: Stroke): DiskStroke {
 		...(t ? { t } : {}),
 		...(s.shape ? { shape: s.shape } : {}),
 		...(s.fill ? { fill: s.fill } : {}),
+		...(s.fillColor ? { fillColor: s.fillColor } : {}),
 		...(s.text && s.tool === "highlighter" ? { text: { ch: s.text.ch, endLine: s.text.endLine, endCh: s.text.endCh } } : {}),
 		...(s.char && !(s.text && s.tool === "highlighter")
 			? { char: { line: s.char.line, ch: s.char.ch, dx: round(s.char.dx, 1) + 0, dy: round(s.char.dy, 1) + 0 } }
@@ -727,7 +737,7 @@ function strokeKey(s: Stroke): string {
 	// Stage H: a character anchor's `line`/`ch` move with text edits (like the anchor) and don't
 	// count; whether there is one and its offsets do (a device without Stage H drops it).
 	const char = d.char ? [d.char.dx, d.char.dy] : null;
-	return JSON.stringify([d.tool, d.color, d.size, d.style ?? null, d.shape ?? null, d.fill ?? null, d.xy, d.p ?? null, d.t ?? null, d.text ? 1 : 0, char, d.space ?? null]);
+	return JSON.stringify([d.tool, d.color, d.size, d.style ?? null, d.shape ?? null, d.fill ?? null, d.fillColor ?? null, d.xy, d.p ?? null, d.t ?? null, d.text ? 1 : 0, char, d.space ?? null]);
 }
 
 /**

@@ -315,6 +315,28 @@ describe("free drawing without Ink spaces", () => {
 		expect(addStroke.mock.calls[0][1].fill).toBe(["arrow", "line"].includes(penShape) ? undefined : "light");
 	});
 
+	it("fills a freehand loop without snapping, leaving open curves and retraced lines alone", () => {
+		const { pointer, addStroke } = makeEditor({ tool: "pen", shapeFill: "solid", shapeFillColor: "#FF8800",
+			shapeSnap: false, smoothing: "off", doubleTapEraser: false });
+		for (const [id, endX] of [[1, 23], [2, 60]]) {
+			pointer("pointerdown", id, 20, 20);
+			pointer("pointermove", id, 80, 30);
+			pointer("pointermove", id, 60, 85);
+			pointer("pointermove", id, 21, 60);
+			pointer("pointerup", id, endX, 20);
+		}
+		pointer("pointerdown", 3, 10, 10);
+		pointer("pointermove", 3, 70, 70);
+		pointer("pointermove", 3, 40, 40);
+		pointer("pointerup", 3, 10, 10);
+		const [loop, open, line] = addStroke.mock.calls.map(([, stroke]) => stroke);
+		expect(loop).toMatchObject({ color: "ink", fill: "solid", fillColor: "#FF8800" });
+		expect(loop.shape).toBeUndefined();
+		expect(loop.points.at(-1)).toEqual(loop.points[0]);
+		expect(open.fill).toBeUndefined();
+		expect(line.fill).toBeUndefined();
+	});
+
 	it("saves a stroke drawn below the note directly as line-anchored ink without creating a space", () => {
 		const { pointer, addStroke } = makeEditor({ tool: "pen", penShape: "rectangle" });
 		pointer("pointerdown", 1, 20, 60);
@@ -1127,6 +1149,31 @@ describe("geometry guide transient drag and reset", () => {
 });
 
 describe("iPad touch and Pencil event sequences", () => {
+	it("keeps selection touches out of the side drawers through touchend, then allows scrolling", () => {
+		const { ink, pointer, scrollDOM, touch } = makeEditor({ tool: "pen" });
+		vi.spyOn(ink["selMenu"], "render").mockImplementation(() => {});
+		ink["selection"] = [{ id: "shape", tool: "pen", color: "ink", size: 2,
+			anchor: { line: 0, hash: "" }, points: [[10, 10, 0.5], [90, 90, 0.5]] }];
+		const finger = { pointerType: "touch", isPrimary: true };
+		pointer("pointerdown", 1, 50, 50, finger);
+		const drag = (type: string) => {
+			const contact = { identifier: 1, clientX: 50, clientY: 50 };
+			const event = Object.assign(new Event(type, { cancelable: true }), {
+				touches: type === "touchend" ? [] : [contact], changedTouches: [contact],
+			});
+			const stop = vi.spyOn(event, "stopPropagation");
+			scrollDOM.dispatchEvent(event);
+			expect(stop).toHaveBeenCalled();
+			expect(event.defaultPrevented).toBe(true);
+		};
+		drag("touchstart");
+		drag("touchmove");
+		pointer("pointercancel", 1, 65, 50, finger);
+		drag("touchend");
+		expect(touch("touchstart", [2], [2])).toBe(true);
+		expect(touch("touchmove", [2], [2], 80)).toBe(true);
+	});
+
 	it("routes single taps to selection in ink mode and creates boxes only with Text", () => {
 		const settings: Partial<PencilSettings> = { tool: "pen", paperInput: "ink" };
 		const { pointer, ink } = makeEditor(settings);

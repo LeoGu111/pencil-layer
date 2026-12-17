@@ -518,7 +518,7 @@ function appendReadingDefs(
 /** Paint an ink path like the editor overlay (centerline pens stroked, everything else filled). */
 function paintPath(
 	el: SVGPathElement,
-	s: Pick<Stroke, "tool" | "style" | "size" | "color" | "points" | "fill">,
+	s: Pick<Stroke, "tool" | "style" | "size" | "color" | "points" | "fill" | "fillColor">,
 	target: InkTarget,
 ): boolean {
 	// [Stage L] theme-adaptive on screen (CSS variables), black on white paper in print.
@@ -532,7 +532,7 @@ function paintPath(
 	if (useGraphite) el.setAttribute("filter", `url(#${GRAPHITE_FILTER_ID})`);
 	else el.removeAttribute("filter");
 	if (isCenterline(s)) {
-		el.setAttribute("fill", s.fill ? color : "none");
+		el.setAttribute("fill", s.fill ? s.fillColor ?? color : "none");
 		if (s.fill) el.setAttribute("fill-opacity", String(fillOpacity(s.fill)));
 		el.setAttribute("stroke", color);
 		el.setAttribute("stroke-width", String(s.size));
@@ -546,7 +546,7 @@ function paintPath(
 	// Presentation attributes can't hold var(): the theme color goes into the style.
 	if (color.startsWith("var(")) {
 		if (isCenterline(s)) el.style.stroke = color;
-		if (!isCenterline(s) || s.fill) el.style.fill = color;
+		if (!isCenterline(s) || (s.fill && !s.fillColor)) el.style.fill = color;
 	}
 	return useGraphite;
 }

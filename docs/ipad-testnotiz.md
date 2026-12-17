@@ -64,13 +64,17 @@ Für den automatisierten Vergleich am Rechner brauchst du Chrome, Poppler (`pdfi
 
 ## Auswahl und Füllung
 
-Öffne **Shapes → Rectangle**. Wähle unter **Fill · pen color** zuerst **Light** und ziehe mit dem Pencil ein Rechteck auf. Scrolle direkt danach mit einem Finger. Tippe in die Fläche, verschiebe die Auswahl und tippe daneben. Probiere **Solid** mit einem Kreis und **None** mit einem Dreieck. Prüfe, ob ein Pfeil auch bei **Solid** offen bleibt. Vergleiche die Formen nach dem erneuten Öffnen im Editor, im Lesemodus und in der PDF.
+Wähle einen blauen Stift. Öffne **Shapes → Rectangle**, wähle **Light** und unter **Fill color** Rot. Ziehe mit dem Pencil ein Rechteck auf und scrolle sofort mit einem Finger. Der Rand soll blau und die Fläche hellrot sein. Tippe in die Fläche und ziehe die Auswahl nach links und rechts. Wiederhole das mit dem Lineal und bei 200 % Zoom. Dabei sollen die Seitenleisten geschlossen bleiben. Prüfe danach, ob der Finger wieder scrollt.
+
+Wähle **Shapes → Freehand → Solid** und eine eigene Füllfarbe. Zeichne einen geschlossenen Umriss in einem Zug, dann einen offenen Bogen und einen Pfeil. Nur der Umriss soll gefüllt sein. Verschiebe und kopiere ihn. Tippe auf **Pen** und schreibe „100“. Die Nullen sollen innen frei bleiben. Vergleiche die Formen nach dem erneuten Öffnen im Editor, im Lesemodus und in der PDF.
 
 ## Textfelder auf Paper
 
 Tippe neben die Rechnung. Es soll weder ein Textfeld noch eine Tastatur erscheinen. Wähle **T**. Die Leiste und die Farben sollen an ihrem Platz bleiben. Tippe neben die Rechnung und gib „12,5 mA“ ein. Tippe erneut auf **T**. Wähle mit einem Fingertipp das Feld aus und verschiebe es am Griff. Erst ein weiterer Tipp auf das Feld soll die Tastatur öffnen. Zeichne mit dem Pencil neben dem Feld und scrolle direkt danach mit einem Finger. Setze auf dem zweiten Blatt ein weiteres Feld. Öffne die Notiz erneut und vergleiche die Positionen im Editor, im Lesemodus und in der exportierten PDF.
 
-Öffne das ⋯-Menü der Notiz und wähle **Disable Ink Pages for this note**. Tippe in die Notiz und bearbeite sie im Obsidian-Editor. Öffne eine andere Notiz und prüfe, ob Ink Pages dort weiter aktiv ist. Kehre zur Testnotiz zurück und wähle **Enable Ink Pages for this note**. Zeichnungen und Textfelder sollen wieder erscheinen.
+Scrolle bis zum Ende des letzten Blatts. Tippe auf **T** und kurz über den unteren Blattrand. Schreibe mehrere Zeilen. Die aktuelle Zeile muss über der Bildschirmtastatur bleiben. Schließe die Tastatur und prüfe, ob das Feld an der ursprünglichen Stelle steht und die Seitenzahl stimmt. Verschiebe es am Griff in beide Richtungen, ohne dass sich eine Seitenleiste öffnet.
+
+Tippe in der Kopfzeile auf den Stift. Der durchgestrichene Stift zeigt an, dass Ink Pages für diese Notiz aus ist. Bearbeite den Markdown-Text und wechsle zur zweiten Notiz. Dort soll Ink Pages weiterhin aktiv sein. Kehre zurück und tippe auf den durchgestrichenen Stift. Zeichnungen und Textfelder sollen wieder erscheinen. Prüfe auch das Häkchen neben **Ink Pages** im ⋯-Menü der Notiz.
 
 ## Notizwechsel und Rückgängig
 

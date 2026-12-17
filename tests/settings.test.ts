@@ -34,6 +34,14 @@ import {
 } from "../src/settings";
 
 describe("palettes", () => {
+	it("stores the independent fill on this device and defaults to the pen color", () => {
+		const fill = { shapeFill: "light", shapeFillColor: "#ab12CD" } as const;
+		expect(localOnly({ ...DEFAULT_SYNCED, ...defaultLocal(true), ...fill })).toMatchObject(fill);
+		expect(sanitizeLocal(fill, true)).toMatchObject(fill);
+		expect(sanitizeLocal({}, true).shapeFillColor).toBeNull();
+		expect(sanitizeLocal({ shapeFillColor: "bad" }, true).shapeFillColor).toBeNull();
+	});
+
 	it("pen colors are in the specified order, starting with theme ink", () => {
 		expect(PEN_COLORS.map((c) => c.value)).toEqual(["ink", "#FF0000", "#03468F", "#F59A23", "#93419C", "#007355", "#F65353"]);
 	});

@@ -14,10 +14,10 @@ interface TextLayout {
 
 const textLayouts = new WeakMap<Document, {
 	measure: (text: string) => number;
-	boxes: WeakMap<PaperTextBox, TextLayout>;
+	boxes: WeakMap<Pick<PaperTextBox, "value">, TextLayout>;
 }>();
 
-function layoutBox(doc: Document, box: PaperTextBox): TextLayout {
+function layoutBox(doc: Document, box: Pick<PaperTextBox, "value">): TextLayout {
 	let layout = textLayouts.get(doc);
 	if (!layout) {
 		const ctx = doc.createElement?.("canvas").getContext("2d");
@@ -79,16 +79,70 @@ export function renderBox(doc: Document, box: PaperTextBox, top: number): SVGGEl
 	return group;
 }
 
+/** Keep the editing row above the software keyboard without moving the saved box or paper. */
+function followKeyboard(field: HTMLTextAreaElement, scroller: HTMLElement): () => void {
+	const doc = field.ownerDocument;
+	const win = doc.defaultView!;
+	const viewport = win.visualViewport;
+	// At the end of the last sheet, supply scroll range outside the scaled page.
+	const spacer = doc.createElement("div");
+	spacer.className = "pl-zoom-spacer pl-keyboard-spacer";
+	spacer.setAttribute("aria-hidden", "true");
+	scroller.appendChild(spacer);
+	let frame = 0;
+	const reveal = () => {
+		frame = 0;
+		if (doc.activeElement !== field) return;
+		const pane = scroller.getBoundingClientRect();
+		const top = Math.max(pane.top, viewport?.offsetTop ?? 0) + 12;
+		const bottom = Math.min(pane.bottom, viewport ? viewport.offsetTop + viewport.height : win.innerHeight) - 24;
+		if (bottom <= top || !pane.height) return;
+		const rect = field.getBoundingClientRect();
+		let start = rect.top;
+		let end = rect.bottom;
+		if (rect.height > bottom - top) {
+			const prefix = field.value.slice(0, field.selectionEnd);
+			const row = layoutBox(doc, { value: prefix }).rows.length - 1;
+			const scale = rect.height / field.offsetHeight;
+			start += (4 + row * ROW_HEIGHT - field.scrollTop) * scale;
+			end = start + ROW_HEIGHT * scale;
+		}
+		const delta = end > bottom ? end - bottom : Math.min(0, start - top);
+		const target = scroller.scrollTop + delta * scroller.offsetHeight / pane.height;
+		spacer.style.height = Math.ceil(target + scroller.clientHeight) + "px";
+		if (Math.abs(delta) > 0.5) scroller.scrollTop = target;
+	};
+	const schedule = () => { if (!frame) frame = win.requestAnimationFrame(reveal); };
+	const observer = new win.ResizeObserver(schedule);
+	observer.observe(scroller);
+	observer.observe(field);
+	viewport?.addEventListener("resize", schedule);
+	viewport?.addEventListener("scroll", schedule);
+	field.addEventListener("input", schedule);
+	field.addEventListener("selectionchange", schedule);
+	schedule();
+	return () => {
+		observer.disconnect();
+		viewport?.removeEventListener("resize", schedule);
+		viewport?.removeEventListener("scroll", schedule);
+		field.removeEventListener("input", schedule);
+		field.removeEventListener("selectionchange", schedule);
+		win.cancelAnimationFrame(frame);
+		spacer.remove();
+	};
+}
+
 /** Positioned text boxes rendered with the rest of the ink. */
 export class PaperTextLayer {
 	readonly group: SVGGElement;
 	private readonly labels: SVGGElement;
+	private stopFollowing?: () => void;
 	private editor: SVGForeignObjectElement | null = null;
 	private selectedId: string | null = null;
 	private lastBoxes?: PaperTextBox[];
 	private lastTops: number[] = [];
 
-	constructor(private doc: Document, private point: (x: number, y: number) => number[],
+	constructor(private doc: Document, private scroller: HTMLElement, private point: (x: number, y: number) => number[],
 		private locate: (x: number, y: number) => Pick<PaperTextBox, "anchor" | "x" | "y">,
 		private save: (box: PaperTextBox) => void) {
 		this.group = svgEl(doc, "g", "pl-box-layer");
@@ -126,6 +180,8 @@ export class PaperTextLayer {
 	}
 
 	close(): void {
+		this.stopFollowing?.();
+		this.stopFollowing = undefined;
 		const editor = this.editor;
 		this.editor = null;
 		this.selectedId = null;
@@ -155,9 +211,11 @@ export class PaperTextLayer {
 			if (event.key === "Escape") this.close();
 		};
 		const handle = this.doc.createElement("button");
+		handle.onpointerup = event => event.stopPropagation();
 		handle.textContent = "↔";
 		handle.setAttribute("aria-label", "Drag to move text box");
 		handle.onpointerdown = event => {
+			event.stopPropagation();
 			event.preventDefault();
 			handle.setPointerCapture(event.pointerId);
 			const [startX, startY] = this.point(event.clientX, event.clientY);
@@ -165,6 +223,7 @@ export class PaperTextLayer {
 			const dy = top - startY;
 			handle.onpointermove = move => {
 				if (move.pointerId !== event.pointerId) return;
+				move.stopPropagation();
 				const [x, y] = this.point(move.clientX, move.clientY);
 				top = y + dy;
 				box = { ...box, ...this.locate(x + dx, top) };
@@ -179,7 +238,8 @@ export class PaperTextLayer {
 		editor.append(field, handle);
 		this.group.appendChild(editor);
 		if (focus) {
-			field.focus();
+			field.focus({ preventScroll: true });
+			this.stopFollowing = followKeyboard(field, this.scroller);
 		} else {
 			// A synthetic click may target the newly inserted field after touchend.
 			// Keep taps on the canvas until a second complete tap on this box.

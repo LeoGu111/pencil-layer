@@ -56,7 +56,7 @@ export function drawInk(ctx: CanvasRenderingContext2D, items: readonly RenderStr
 			if (isCenterline(s)) {
 				if (s.fill) {
 					ctx.save();
-					ctx.fillStyle = color;
+					ctx.fillStyle = s.fillColor ?? color;
 					ctx.globalAlpha *= fillOpacity(s.fill);
 					ctx.fill(path);
 					ctx.restore();

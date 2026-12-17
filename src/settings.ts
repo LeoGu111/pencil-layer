@@ -145,6 +145,8 @@ export interface LocalSettings {
 	penDevice: boolean;
 	penShape: DrawShape;
 	shapeFill: "none" | ShapeFill;
+	/** null follows the outline, a hex value stays fixed. */
+	shapeFillColor: string | null;
 	/** Straight ruler (Lineal) guide active on canvas. */
 	ruler: boolean;
 	/** Straight ruler rotation angle in degrees [0, 360). */
@@ -196,6 +198,7 @@ export const LOCAL_KEYS: readonly (keyof LocalSettings)[] = [
 	"toolbarEdge",
 	"penShape",
 	"shapeFill",
+	"shapeFillColor",
 	"ruler",
 	"rulerAngle",
 	"setSquare",
@@ -388,6 +391,7 @@ export function defaultLocal(_isMobile: boolean): LocalSettings {
 		toolbarEdge: "bottom",
 		penShape: "freehand",
 		shapeFill: "none",
+		shapeFillColor: null,
 		ruler: false,
 		rulerAngle: 0,
 		setSquare: false,
@@ -605,6 +609,7 @@ export function sanitizeLocal(raw: unknown, isMobile: boolean): LocalSettings {
 		toolbarCollapsed: bool(r.toolbarCollapsed, d.toolbarCollapsed),
 		toolbarEdge: oneOf(EDGES, r.toolbarEdge, d.toolbarEdge),
 		penShape: oneOf(DRAW_SHAPES, r.penShape, d.penShape),
+		shapeFillColor: isValidHexColor(r.shapeFillColor) ? r.shapeFillColor : null,
 		shapeFill: r.shapeFill === "light" || r.shapeFill === "solid" ? r.shapeFill : "none",
 		ruler: r.compass !== true && r.setSquare !== true && bool(r.ruler, d.ruler),
 		rulerAngle: typeof r.rulerAngle === "number" && Number.isFinite(r.rulerAngle)
